@@ -129,6 +129,7 @@ describe("ensureBothAccounts", () => {
     file = { owner: OWNER, perms: [OWNER] };
     expect(await ensureBothAccounts({ DRIVE_SHARE_BOTH: "off" } as Env, ID)).toBeNull();
     expect(await ensureBothAccounts(env, "root")).toBeNull();
+    expect(await ensureBothAccounts(env, "0ABcdefghijklmnopVA")).toBeNull();
     expect(await ensureBothAccounts(env, `${ID}/../x`)).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });

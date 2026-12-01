@@ -19,7 +19,8 @@ import { getAccessToken } from "@/backend/mcp/tokenProvider";
 
 const FILES = "https://www.googleapis.com/drive/v3/files";
 const FIELDS = "id,name,owners(emailAddress),capabilities(canShare),permissions(emailAddress)";
-const ID = /^[\w-]{15,}$/;
+/** A file id. A My Drive or shared-drive root id is 19 characters, and a root is never shared. */
+const ID = /^[\w-]{25,}$/;
 const TIMEOUT_MS = 6_000;
 /** Files checked per tool call; the rest are named in the report. */
 export const MAX_FILES = 5;
