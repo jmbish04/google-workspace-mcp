@@ -1,3 +1,4 @@
+import { shareCreated } from "@/backend/drive/both-accounts";
 import { getAccessToken } from "./tokenProvider";
 
 export class GoogleApiError extends Error {
@@ -20,5 +21,7 @@ export async function googleFetch(env: Env, sub: string, url: string, init: Requ
 export async function googleJson<T>(env: Env, sub: string, url: string, init: RequestInit = {}): Promise<T> {
   const headers = { "content-type": "application/json", ...(init.headers as Record<string, string>) };
   const res = await googleFetch(env, sub, url, { ...init, headers });
-  return (await res.json()) as T;
+  const json = (await res.json()) as T;
+  await shareCreated(env, init.method, url, json);
+  return json;
 }

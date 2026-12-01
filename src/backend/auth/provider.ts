@@ -50,6 +50,13 @@ export type GoogleAccount = string;
 export const DEFAULT_ACCOUNT: GoogleAccount = "workspace";
 
 /**
+ * The managed Workspace account. `GOOGLE_WORKSPACE_ACCOUNT_EMAIL` is NOT it: that
+ * var is the default identity for callers that name none, and production points
+ * it at the personal account.
+ */
+export const WORKSPACE_EMAIL = "justin@126colby.com";
+
+/**
  * Resolve an account selector to a concrete email. Empty/`"workspace"`/`"justin"`
  * → the Workspace OAuth account; `"personal"`/`"jmbish04"` → the consumer OAuth
  * account; any other value is treated as a literal email. No DWD, no service
@@ -62,7 +69,7 @@ export function resolveAccount(env: Env, input?: string): GoogleAccount {
     return (
       env.GOOGLE_WORKSPACE_ACCOUNT_EMAIL ||
       env.GOOGLE_USER_TO_IMPERSONATE ||
-      "justin@126colby.com"
+      WORKSPACE_EMAIL
     ).toLowerCase();
   }
   if (v === "personal" || v === "jmbish04") {
