@@ -68,8 +68,70 @@ To write the workflow file, commit it and push the branch over SSH, then open th
 PR with `gh-tools create-pr` as usual — PRs and merges do not need `workflow`
 scope.
 
+## CI runs on Woodpecker, not GitHub Actions
+
+**New CI goes to Woodpecker.** Justin, 2026-11-28: "all repos ideally use woodpecker
+.. new ones automatically use woodpecker, existing repos we will ensure its setup
+whenever we cross the bridge with a new pr for the repo naturally".
+
+| | |
+| --- | --- |
+| Server | Proxmox **guest 112** `woodpecker-ci`, `https://woodpecker.hacolby.app`, LAN `http://192.168.1.231:8000` |
+| Forge | GitHub (OAuth app `WOODPECKER_GITHUB_CLIENT_ID` / `WOODPECKER_GITHUB_SECRET`), admin `jmbish04`, open sign-up off |
+| Host | `ssh woodpecker@192.168.1.231`; compose in `/opt/woodpecker`; one Docker agent, 4 workflows at once |
+
+Guest 164 is `rivet` (Rivet Actor Studio), not Woodpecker. The guest number has been
+given wrong once already; check `https://pve.hacolby.app/api/guests/112` before you
+trust a number from memory.
+
+**What that means, by case:**
+
+| Case | Do |
+| --- | --- |
+| **New repo** | CI is `.woodpecker/*.yaml` from the first commit. Activate the repo in Woodpecker. Never add a `.github/workflows/ci.yml`. |
+| **Existing repo, you are opening a PR anyway** | Add `.woodpecker/ci.yaml` in that PR, activate the repo, and see it go green on the PR. Remove a CI workflow it replaces in the same PR. |
+| **Existing repo, no PR planned** | Leave it. There is no fleet migration. |
+
+**Two Actions workflows stay on Actions, and they are not CI.** `agents-sync.yml`
+commits the briefings to the PR branch with a GitHub token, and the `runs-on` routing
+below governs it. A workflow whose job is to change GitHub itself is not what moves.
+
+**A pipeline file, minimal and checkable:**
+
+```yaml
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: manual
+steps:
+  - name: test
+    image: python:3.12-slim
+    commands:
+      - python -m compileall -q .
+```
+
+**Prove it before the PR says green.** `woodpecker-cli exec` runs a pipeline file on
+the Woodpecker host with no API token, so a bad file fails before it reaches the server.
+Stage the tree under `/tmp` on guest 112, then:
+
+```bash
+docker run --rm --group-add "$(stat -c %g /var/run/docker.sock)" \
+  -v /var/run/docker.sock:/var/run/docker.sock -v "$D:$D" -w "$D" \
+  woodpeckerci/woodpecker-cli:v3 exec --repo-path "$D" .woodpecker/ci.yaml
+```
+
+Without `--group-add` the CLI fails with `permission denied while trying to connect to
+the docker API`. Measured 2026-11-28. A local exec is not the server run: the PR's own
+Woodpecker status is the evidence that the repo is activated.
+
+**Enabling a repo does not run its open PR.** Woodpecker creates the webhook when you
+enable the repo, so a PR opened before that has no run until the next push to its
+branch. Measured 2026-11-28 on podcast-pipeline-lxc PR 49: "No pipelines have been
+started yet" until an empty commit, then pipeline #1 ran green in 8 seconds.
 ## GitHub Actions routing: 3 tiers, one `runs-on` form
 
+This governs the Actions workflows that remain (above: new CI is Woodpecker).
 Every workflow job picks its runner through a repo variable and falls back to a
 GitHub-hosted runner. A failover daemon on Proxmox flips the variable when a tier
 degrades (`AGENTS-proxmox.md` → "GitHub Actions runners").
@@ -88,9 +150,20 @@ runs-on: ${{ startsWith(vars.CI_RUNNER, '[') && endsWith(vars.CI_RUNNER, ']') &&
 
 `agents-sync.yml` uses `vars.AGENTS_SYNC_RUNNER` in the same shape.
 
+**Keep GitHub Actions workflows minimal, and never run long-running work on them.**
+GitHub's hosted runners are now billed heavily per minute, so hosted is the correctness
+fallback — not the free default it reads as. Avoid GitHub Actions wherever the work can
+run elsewhere. Heavy or long jobs — builds, test matrices, data or migration jobs,
+anything that runs for minutes — go to a self-hosted runner (Tiers 2 and 3 above), to
+Woodpecker, or to the local machine. A workflow that must stay on hosted stays short:
+check out, one quick step, done. For CI specifically this cost is the reason behind the
+Woodpecker-default migration (peer PR #191) — reference it, do not duplicate its
+mechanism here. **This supersedes** the earlier line that hosted is the raised-budget
+default (Justin, 2026-11-02); hosted still works, it is just no longer cheap.
+
 **The brackets are checked before `fromJSON` is reached, and that is the whole point.**
-GitHub's cloud runners are the default, whatever the variable holds (Justin, 2026-11-02:
-the hosted budget is raised, and the Proxmox boxes are for when hosted fails). Only one
+GitHub's cloud runners are the default, whatever the variable holds — the correctness
+fallback, kept cheap by keeping hosted workflows short (the cost rule above). Only one
 value sends a job to Proxmox: a JSON array of that repo's runner labels.
 
 The shape this replaced was `vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest'`.

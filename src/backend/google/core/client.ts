@@ -11,6 +11,7 @@
  * No Node `googleapis` — pure `fetch` + Web Crypto, Workers-compatible.
  */
 
+import { shareCreated } from "@/backend/drive/both-accounts";
 import { getGoogleAccessToken, type GoogleAccount } from "@/backend/auth/provider";
 
 /** Options for a single Google API request. */
@@ -74,8 +75,9 @@ export class GoogleApiClient {
       headers["content-type"] = headers["content-type"] ?? "application/json";
     }
 
+    const method = options.method ?? (body ? "POST" : "GET");
     const response = await fetch(finalUrl, {
-      method: options.method ?? (body ? "POST" : "GET"),
+      method,
       headers,
       body,
     });
@@ -97,7 +99,9 @@ export class GoogleApiClient {
 
     const contentType = response.headers.get("content-type") ?? "";
     if (contentType.includes("application/json")) {
-      return (await response.json()) as T;
+      const json = (await response.json()) as T;
+      await shareCreated(this.env, method, url, json);
+      return json;
     }
     return (await response.text()) as unknown as T;
   }

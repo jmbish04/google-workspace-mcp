@@ -18,6 +18,8 @@ declare global {
   interface Env {
     /** Comma-separated emails forced to OAuth (never DWD). Optional var. */
     GOOGLE_OAUTH_ONLY_ACCOUNTS?: string;
+    /** "off" stops sharing Drive files with both accounts (drive/both-accounts.ts). Default on. */
+    DRIVE_SHARE_BOTH?: string;
   }
 }
 

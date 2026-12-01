@@ -10,23 +10,32 @@
 # Where it lives now
 
 **Colby Maestro is a Cloudflare Worker.** The REST API, the MCP server and the
-operator console are all hosted on it. **The database is Postgres, not D1** —
+operator console are all hosted on it. **The primary front door is the tunnel
+`maestro.hacolby.app`** — a Cloudflare tunnel to the colby-maestro app running
+locally, faster than the Worker and clear of its `exceeded Worker memory` error.
+It serves the same surface — `/llms.txt`, `/mcp`, `/openapi.json`, `/api/*`, plus
+`/overview` and `/docs/agents` (all 200 on the tunnel, re-checked 2026-11-28) —
+under the same `WORKER_API_KEY` bearer, and the Worker is the fallback when it is
+down.
+**The database is Postgres, not D1** —
 `maestro` on LXC 109, reached through Hyperdrive; the D1 binding was removed on
 2026-09-26, and `drizzle/*.sql` at the top level are its retired migrations.
 Schema work therefore means `backend/db/schemas/**` (pgTable) and `drizzle/pg`:
 
 | | |
 |---|---|
-| **Read this first** | `https://colby-maestro.hacolby.workers.dev/llms.txt` — the rule set, short on purpose, no credential needed. It ships with the Worker, so where it and this file disagree it is newer and it wins. The plugin injects it at every session start. |
-| Console | `https://colby-maestro.hacolby.workers.dev/overview` |
-| **Agent guide (canonical)** | `https://colby-maestro.hacolby.workers.dev/docs/agents` |
-| MCP endpoint | `https://colby-maestro.hacolby.workers.dev/mcp` |
-| API contract | `https://colby-maestro.hacolby.workers.dev/openapi.json` |
+| **Read this first** | `https://maestro.hacolby.app/llms.txt` — the rule set, short on purpose, no credential needed. It ships with the app, so where it and this file disagree it is newer and it wins. The plugin injects it at every session start. |
+| Console | `https://maestro.hacolby.app/overview` |
+| **Agent guide (canonical)** | `https://maestro.hacolby.app/docs/agents` |
+| MCP endpoint | `https://maestro.hacolby.app/mcp` |
+| API contract | `https://maestro.hacolby.app/openapi.json` |
+| **Fallback host** | `https://colby-maestro.hacolby.workers.dev` — the Worker serves every route above under the same auth when the tunnel is down |
 | Liveness | `/api/ping` (**unauthenticated**), `/health` (dependency checks) |
 | Raw token telemetry | `https://agents.hacolby.app/api/submit/token-usage` — a FastAPI service on LXC 109, not the Worker. The plugin's `TokenUsage` hook posts to it; you do not call it by hand |
 | Source | `/Volumes/Projects/workers/colby-maestro` |
 
-**The local service is legacy, and is not how agents reach Maestro.** A
+**The local service is legacy, and is not how agents reach Maestro** (this is
+the FastMCP mirror, not the `maestro.hacolby.app` tunnel front door above). A
 LaunchAgent still runs FastMCP on `127.0.0.1:4318` with its own SQLite mirror, and
 a background reconciler pushes that mirror to the Worker's D1 every five minutes (newest `updated_at` wins per
 task; worklogs are merged, never resolved; earliest `created_at` wins). It exists
@@ -180,7 +189,7 @@ and do not ask Justin to restart anything:
 
 ```bash
 K=$(tokens show WORKER_API_KEY --value-only)
-B=https://colby-maestro.hacolby.workers.dev
+B=https://maestro.hacolby.app   # Worker fallback: https://colby-maestro.hacolby.workers.dev
 curl -s -H "Authorization: Bearer $K" "$B/api/briefing?repo_path=$PWD"
 curl -s -H "Authorization: Bearer $K" "$B/api/issues?project_key=<key>"
 curl -s -X POST -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
@@ -288,14 +297,30 @@ covers all of it — `POST /api/issues`, `POST /api/issues/{issueId}/claim`,
 `POST /api/issues/{issueId}/worklog`, `POST /api/collaboration/rooms`,
 `POST /api/chat/rooms/{roomId}/messages`. The Worker's own MCP (code mode) is the
 same thing with a tool wrapper. A create needs `task_type`, `priority`,
-`severity` and `estimate.total_tokens`, all explicit (above).
+`severity` and `estimate.total_tokens`, all explicit (above). It also needs a
+`plan_id` and `section_ids` pointing at a Maestro plan (`POST /api/plans`) —
+never a GitHub URL. A plan kept as a repo file, a gist or a PR and linked from
+the issue does not count.
+
+**The title names the work, in plain words — nothing else.** Never prefix it
+with the project name, the issue type, or a sequence number. The type
+(epic/task) and the project are already fields, so repeating them in the title
+is noise. No `Epic 1`, `Task 9`, `<project> Epic A`, `core-ideas v2 Epic B`.
+Bad: `Epic 7 — Workshop engine`. Good: `Workshop engine (Queues + Workflows)`.
+Bad: `core-ideas v2 Epic C — ReUI Pro frontend`. Good: `ReUI Pro frontend: tags,
+categories, ideas grid`.
+
+**Tags do not repeat a field.** Never tag an issue with its project name — the
+project is already a field — and never add a tag that only duplicates something
+the issue already carries as a field, its type included. A tag earns its place
+by saying what the fields do not.
 
 **2. If you wrote through the local MCP anyway, verify it landed.** You should
 not have — `mcp__colby-maestro__*` looks like the obvious name and is the wrong
 server. Check:
 
 ```bash
-K=$(tokens show WORKER_API_KEY --value-only); B=https://colby-maestro.hacolby.workers.dev
+K=$(tokens show WORKER_API_KEY --value-only); B=https://maestro.hacolby.app   # Worker fallback: https://colby-maestro.hacolby.workers.dev
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $K" "$B/api/issues/<issue_id>"
 ```
 
@@ -309,6 +334,69 @@ work, and its pulls overwrite local rows that may belong to a session still
 running. Run it only when reconciling the stores **is** your assigned issue, and
 read the dry-run plan first (`dry_run` defaults to `True` for that reason).
 
+# Sprints — an agent works only inside a sprint
+
+**Work happens inside a sprint, never loose against a project.** An agent may
+help prepare one — plan it with `core-pmo` — but once work starts, these hold:
+
+1. **Create the sprint and add its issues first.** The sprint names the work for
+   this round; its issues are the whole of what you then touch.
+2. **Work only the issues in that sprint.** Not the project's backlog, not
+   whatever looks next — the sprint's issues.
+3. **Add to an open sprint only if it is absolutely necessary.** A sprint is a
+   commitment to a fixed set, not a bucket. New work usually waits for the next
+   sprint.
+4. **Close one sprint fully before opening another.** Never an indefinitely-open
+   sprint that just accumulates issues — that is a backlog wearing a sprint's
+   name, and it defeats the point of scoping the round.
+
+## Sprints are the work package
+
+**The default path: you work only on issues in the sprint you are assigned to.**
+Justin, 2026-11-28: "no more willy nilly radnom issue working ... we dont want
+to be too strict". So work outside the sprint is allowed, but only with a
+recorded reason. Design: Maestro plan `06228c713a14`.
+
+The 4 reasons, sent on the claim as `out_of_sprint: { reason, note, user_quote? }`:
+
+| Reason | When |
+|---|---|
+| `user_instructed` | The user told you to work on this issue, or not to work in a sprint. Quote the user in `user_quote`. |
+| `no_active_sprint` | The project has no active sprint. Propose one to Justin; do not start one yourself. |
+| `incident` | Production is broken, and the fix cannot wait for sprint planning. |
+| `blocked_dependency` | A sprint issue cannot move until this issue is done. Name that sprint issue in `note`. |
+
+```js
+async () => codemode.request({ method: "POST", path: "/api/issues/<issue_id>/claim", body: {
+  assignee_id: "<you>", confirm_assigned: true,
+  out_of_sprint: { reason: "user_instructed", note: "…", user_quote: "…" },
+}})
+```
+
+1. **Find your sprint first.** `GET /api/sprints?project_key=<key>&status=active`.
+   `GET /api/sprints/<sprint_id>` returns its `issues`. Today the sprint's
+   hotlist is its membership.
+2. **Pick work from it.** Pass `sprint_id` to `GET /api/issues/next` when the
+   Worker accepts it.
+3. **Claim outside it only with a reason.** When the Worker enforces the rule,
+   a claim with no reason gets `409 out_of_sprint`. Each exception is recorded
+   on the issue and on the sprint log, so the drift is visible.
+
+**The colby-maestro plugin does this for you (0.5.2 and later):**
+
+- **Session start:** it names the project's active sprint, its goal and its
+  open issues, ranked. With exactly one active sprint, it assigns the session
+  to it (when the Worker has `POST /api/sprints/{id}/assign`). With none, it
+  says so. If Maestro does not answer, it says that, and it does not claim
+  that there is no sprint. The card comes from a snapshot at most 10 minutes
+  old. A session start that finds it older refreshes it in a background
+  process, so the hook never waits on Maestro. On a
+  cold start, your first prompt brings the card. Until then, do not claim work.
+- **Prompt:** an issue the user names outside the sprint is still linked,
+  because the user's word is the sanctioned path. The hook gives you the claim
+  body with reason `user_instructed` and the user's words, once per issue.
+- **Before a tool call:** a Maestro claim or `/api/issues/next` call without
+  sprint context gets one advisory line. It never blocks the call.
 ## The colby-maestro plugin enforces this
 
 The `colby-maestro` plugin (published from colby-ecosystem, enabled in user settings and in each repo's `.claude/settings.json`) does the tracking deterministically:
@@ -366,7 +454,8 @@ same ceiling.
 `Read` and `ToolSearch` are the two tools always allowed while exhausted - the
 second because the MCP tool the deny message names is deferred in the desktop
 app, so without it the door has no handle. Full rules:
-`plugins/colby-maestro/README.md` → "Justin approves a raise".
+[`plugins/colby-maestro/README.md`](https://github.com/jmbish04/colby-maestro/blob/main/plugins/colby-maestro/README.md) in jmbish04/colby-maestro
+→ "Justin approves a raise".
 
 ## Playbooks: search before you execute, write one when you solve something
 
@@ -480,6 +569,14 @@ carry the whole text:**
 2. **The repo markdown** the superpowers skills already write
    (`docs/superpowers/specs/…`, `docs/superpowers/plans/…`). This is the copy
    kept with the code, so a clone or a cloud session has it.
+
+**The Maestro plan is a Maestro plan — never a GitHub file linked from one.**
+Create it with `POST /api/plans` and reference it by its `plan_id`. A markdown
+file in a repo, a gist, or a PR is not a Maestro plan, and naming one where an
+issue or questionnaire asks for a plan is exactly the gap this rule closes. The
+repo markdown above (item 2) is the companion copy kept with the code; it is
+never the thing a Maestro issue points at. An issue's plan reference is always a
+Maestro `plan_id`.
 
 Each names the other in its first lines.
 
@@ -596,7 +693,7 @@ duplicate:
 
 ```bash
 curl -s -H "Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)" \
-  "https://colby-maestro.hacolby.workers.dev/api/issues?project_key=colby-ecosystem"
+  "https://maestro.hacolby.app/api/issues?project_key=colby-ecosystem"
 ```
 
 **If the session touched a pre-existing MCP server, there is a second ask at this
@@ -629,10 +726,13 @@ Do not block, and do not silently skip tracking:
 0. **Confirm the MCP is actually absent** — probe every code-mode server with
    `codemode.spec()` as in "The Worker connector is invisible to a keyword
    search" above. Most "unreachable" reports are this step skipped.
-1. `curl -s -o /dev/null -w '%{http_code}' https://colby-maestro.hacolby.workers.dev/api/ping`
-   — unauthenticated, so a non-200 here is the Worker, not your credential.
-2. If the Worker is up and MCP is genuinely not, use REST (above).
-3. If the Worker is down, keep working and **write the task and worklog entries as
+1. `curl -s -o /dev/null -w '%{http_code}' https://maestro.hacolby.app/api/ping`
+   — unauthenticated, so a non-200 here is the host, not your credential. If the
+   tunnel is down, probe the Worker fallback:
+   `curl -s -o /dev/null -w '%{http_code}' https://colby-maestro.hacolby.workers.dev/api/ping`.
+2. If either host is up and MCP is genuinely not, use REST against it (above) —
+   the tunnel `maestro.hacolby.app` first, the Worker as fallback.
+3. If both are down, keep working and **write the task and worklog entries as
    soon as it is back**. Say in your final message that tracking was deferred and
    why — a session whose work never appears in the tracker is invisible to
    everyone else.
