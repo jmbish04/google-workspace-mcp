@@ -17,7 +17,7 @@ Local and LAN data pipelines (starting with `core-resumes`'s Unstructured Data &
 
 `gws-ingest` already runs as a systemd FastAPI service on LXC 156 (`http://192.168.1.234:8765`), authenticates LAN callers with `Authorization: Bearer <WORKER_API_KEY>`, and talks to the `google-workspace-mcp` Cloudflare Worker via `/mcp` `code_mode_run` (which holds the canonical Google OAuth grants for both `jmbish04@gmail.com` and `justin@126colby.com`). Today `gws-ingest` only exposes `/health`, `/search`, and `/rules` (Gmail-only helpers in `worker_client.py`), even though its Postgres `gws` schema already defines `rule_target = 'drive'`, `job_kind = 'index_drive_file'`, `gws.drive_files`, and `gws.file_contents`.
 
-Expanding `gws-ingest` in Python (without requiring any Cloudflare Worker changes on `google-workspace-mcp`) gives every LAN service one maintainable, multi-account LAN gateway for Google Drive retrieval.
+Expanding `gws-ingest` in Python — paired with a hosted ReUI `/health` frontend page and `/api/gsuite-health` VPC probe on the `google-workspace-mcp` Worker while keeping MCP OAuth/tool semantics untouched — gives every LAN service one maintainable, multi-account LAN gateway for Google Drive retrieval with live hosted observability.
 
 ---
 
@@ -30,10 +30,13 @@ Expanding `gws-ingest` in Python (without requiring any Cloudflare Worker change
    - Fetch the lossless multi-tab Google Docs structural AST (`GET /drive/docs/{doc_id}/ast`) via `docs_get_json` (`includeTabsContent=true`) so downstream template analyzers inspect exact tabs, fonts, heading styles, margins, and bullet nesting.
    - Resolve multi-account ownership deterministically in Python (`worker_client.py`): when `account` is omitted, iterate configured `GWS_ACCOUNTS` (`jmbish04@gmail.com`, `justin@126colby.com`) on empty folder results or `404` file responses (since `Bearer <WORKER_API_KEY>` defaults to Workspace on `/mcp` and `drive_folder_tree` / `drive_download_base64` do not auto-fallback across accounts on 404). Record the winning `resolved_account` on every response and DB write.
    - Support `target = 'drive'` rules in `poller.py` / `jobs.py` (`index_drive_file`) so folders registered via `POST /rules` can also be indexed into `gws.drive_files` + `gws.file_contents` + `gws.content_chunks` (`@cf/baai/bge-m3`, `1,024` dims via Core Guardian).
-2. Enforce constant-time `WORKER_API_KEY` bearer authentication on every `/drive/*` route and verify Drive table + Worker MCP reachability in `GET /health`.
+2. **Hosted Health Frontend Page + Health API (Operator Review Comment `#9ea9fb83864c`):**
+   - Enforce constant-time `WORKER_API_KEY` bearer authentication on every `/drive/*` route.
+   - On LXC 156 `gws-ingest` (`192.168.1.234:8765`), expose canonical JSON `GET /api/health` (`200` / `503` checking `postgres`, `guardian_embeddings`, `worker`, and `drive_gateway`, plus formatted `gws.drive_files` / `gws.file_contents` / `gws.ingest_jobs` counts) alongside content-negotiated `GET /health` (returning JSON for `Accept: application/json` / curl probes and a dark-surface HTML status view for browser `Accept: text/html`).
+   - On the hosted `google-workspace-mcp` Cloudflare Worker (`https://google-workspace-mcp.hacolby.workers.dev`), bind LXC 156 `:8765` via a Cloudflare VPC Service (`GWS_INGEST` over the existing healthy `proxmox` tunnel `74451ffa-0481-4f01-8fbc-9149214c714e`), expand `GET /api/gsuite-health` and `POST /api/health/run` with `postgres_hyperdrive` (`gws.*` row & queue counts) and `gws_ingest_daemon` (live VPC probe to LXC 156 `GET /api/health`), and upgrade the hosted ReUI dark `frame` `/health` frontend page (`src/frontend/pages/health.astro` + `src/frontend/components/gsuite-agents/HealthPanel.tsx`) with KPI `Frame` tiles, ReUI `DataGrid` check modules, `Intl.NumberFormat` counts, on-demand re-run, and updated `Copy for coding agent` diagnostics.
 
 ### Non-Goals
-- Modifying or redeploying the `google-workspace-mcp` Cloudflare Worker (all multi-account iteration and metadata enrichment happen cleanly inside `services/gws-ingest`).
+- Altering `/mcp` OAuth or MCP tool account-scoping semantics on the `google-workspace-mcp` Worker (all multi-account Drive fallback stays inside `services/gws-ingest`, while Worker changes are strictly scoped to the `GWS_INGEST` VPC binding, `/api/gsuite-health` + `/api/health`, and the hosted `/health` ReUI frontend).
 - Mutating, creating, moving, or changing permissions on Google Drive files from `gws-ingest`.
 
 ### Anti-Goals
@@ -63,6 +66,15 @@ Expanding `gws-ingest` in Python (without requiring any Cloudflare Worker change
    - *Rejected:* Changes global MCP semantics for interactive Claude/agent callers where explicit account scoping matters, whereas handling account fallback in `gws-ingest` keeps Worker behavior unchanged.
 3. **Direct Google Service Account Keys on LXC 156 / Client Machines:**
    - *Rejected:* Scatters credentials and loses OAuth grant parity with `google-workspace-mcp`.
+
+### 4.1 Edge Worker vs Proxmox LXC Workload Split (Why Not Move the Entire App to an LXC Behind a Cloudflare Tunnel Like `maestro.hacolby.app`?)
+
+`maestro.hacolby.app` runs cleanly on a local host behind a Cloudflare Tunnel (with the Worker as fallback) because `colby-maestro` is a stateless Hono + Astro + QuickJS-WASM app over Postgres (`HYPERDRIVE`) + `OAUTH_KV` that had zero Workflows, zero R2 buckets, zero inbound Email Routing, and was hitting the `128 MB` Worker isolate RAM ceiling on large `314`-route OpenAPI + rich-editor bundles.
+
+By contrast, `google-workspace-mcp` and `core-resumes` rely on stateful Cloudflare Edge primitives that have no zero-ops drop-in on a bare LXC:
+- **Stateful Durable Object Agents & Yjs Rooms (`12` DO classes in `google-workspace-mcp`, `14` DO classes in `core-resumes`):** `DocumentCollaborationRoom` (persisted Yjs CRDT SQLite rooms), `EmailDraftRoom`, `RoleChatAgent`, `GoogleDocsAgent`, `SyncBroadcastAgent`, and `CircuitBreaker` rely on Cloudflare-managed per-object SQLite durability, WebSocket hibernation, and alarms.
+- **Cloudflare Workflows, Inbound Email Routing & Push Webhooks:** `core-resumes` runs `3` durable Cloudflare `Workflows` (`RoleAssetsWorkflow`, `RoleAnalysisWorkflow`, `FreelanceIntakeWorkflow`) plus direct edge MIME ingestion (`email()` for `job-pipeline@hacolby.app`), while `google-workspace-mcp` terminates Google Workspace Events CloudEvents and public MCP OAuth 2.1 callbacks (`claude.ai` / ChatGPT connectors) even if home fiber blips or a Proxmox node reboots.
+- **What *Does* Belong on Proxmox LXC/VM (and Already Lives There):** Everything that exceeds a Worker's `128 MB` RAM or `30s` CPU/wall budget — **Postgres 17 + `pgvector` HNSW indexes** (LXC 104 / LXC 109), **heavy multi-account Google Drive/Gmail binary & AST sync** (`gws-ingest` Python FastAPI on LXC 156), **PyTorch/C++ Docling layout chunking** (`unstructured-ingest` Python), **self-hosted Firecrawl** (LXC 163), **BrowserOS Chromium** (VM 131), and **continuous ATS scraping** (`jobpipe` on VM 132) — runs natively on Proxmox at `< 1 ms` LAN latency to Postgres.
 
 ---
 
@@ -244,6 +256,40 @@ sequenceDiagram
         GWS->>PG: Upsert gws.accounts + gws.drive_files + gws.file_contents (sha256)
     end
     GWS-->>CR: DriveFilePullResponse (resolved_account, source_mime_type, sha256, text, doc_ast)
+```
+
+```mermaid
+flowchart TB
+    subgraph Edge["Cloudflare Edge (Global TLS, OAuth, Durable Objects, Workflows & Hosted ReUI Frontends)"]
+        GWSW["google-workspace-mcp Worker<br/>• Hosted ReUI /health UI + /api/gsuite-health<br/>• Google OAuth 2.1 Vault & Keepalive<br/>• 12 DO Agents & Yjs CRDT Rooms + /mcp"]
+        CRW["core-resumes Worker<br/>• ReUI AddUnstructuredSourcesDialog & /health<br/>• /api/unstructured/* & Firewalled /api/career/kb/search<br/>• 14 DO Agents, 3 Workflows, Inbound Email, 3 R2 Buckets"]
+        CG["core-guardian Worker (GuardianRpc)<br/>• Central AI Router, Budget Ledger & Kill-Switch<br/>• @cf/baai/bge-m3 (1,024d) & Multimodal Vision OCR"]
+    end
+
+    subgraph Tunnels["Cloudflare Tunnels & Hyperdrive (Encrypted Edge <-> Home LAN Bridge)"]
+        VPCT["proxmox Tunnel (74451ffa…)<br/>VPC Services: GWS_INGEST (:8765) & FIRECRAWL (:3002)"]
+        HD["Cloudflare Hyperdrive TLS Pools<br/>core-resumes-lxc104 & postgres-lxc109"]
+    end
+
+    subgraph Proxmox["Proxmox Home LAN (192.168.1.0/24 — Stateful DB & Heavy Python/Browser Work Workers Cannot Run)"]
+        LXC156["LXC 156 • gws-ingest Python FastAPI (192.168.1.234:8765)<br/>• Heavy multi-account Drive folder tree & 15 MB binary/MD pulls<br/>• Tabbed Docs AST (docs_get_json), Gmail sync & sha256 dedup<br/>• GET /api/health (JSON) + GET /health (HTML/JSON)"]
+        PG["LXC 104 / LXC 109 • Hosted PostgreSQL 17 + pgvector (:5432)<br/>• core_resumes: app.*, jobs.*, career.kb_* HNSW vector(1024)<br/>• google_workspace: gws.drive_files, file_contents, ingest_jobs"]
+        LXC163["LXC 163 • Self-Hosted Firecrawl (192.168.1.7:3002)<br/>• Startup website, description, logo & ATS board discovery"]
+        VM131["VM 131 • BrowserOS Chromium (192.168.1.68:9200 via SSH :22)<br/>• Settled DOM rendering for Wonsulting & JS-heavy pages"]
+        PYING["claude-farm-1 LXC / Mac • unstructured-ingest (uv Python + Docling)<br/>• PyTorch/C++ Docling HybridChunker (exceeds 128 MB Worker RAM)<br/>• Substack Vol. 040 parser + ATS verifier + Drive AST profiler"]
+        VM132["VM 132 • jobpipe Continuous ATS Daemon<br/>• Consumes LISTEN/NOTIFY jobpipe & stages discovered startup jobs"]
+    end
+
+    GWSW -->|"env.GWS_INGEST VPC"| VPCT --> LXC156
+    CRW -->|"env.FIRECRAWL VPC"| VPCT --> LXC163
+    GWSW & CRW -->|"Drizzle SQL"| HD --> PG
+    GWSW & CRW & LXC156 & PYING -->|"All AI / Embeddings / OCR"| CG
+    LXC156 -->|"/mcp code_mode_run"| GWSW
+    LXC156 -->|"< 1 ms LAN SQL"| PG
+    PYING -->|"LAN HTTP :8765"| LXC156
+    PYING -->|"LAN HTTP :3002"| LXC163
+    PYING -->|"SSH :22 -> :9200"| VM131
+    PYING -->|"< 1 ms LAN SQL + NOTIFY jobpipe"| PG --> VM132
 ```
 
 ---
