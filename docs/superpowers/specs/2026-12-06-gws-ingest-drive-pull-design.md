@@ -260,36 +260,36 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-    subgraph Edge["Cloudflare Edge (Global TLS, OAuth, Durable Objects, Workflows & Hosted ReUI Frontends)"]
+    subgraph Edge["Cloudflare Edge (Thin Tunnel Front Door, OAuth Vault & AI Router)"]
+        CFT["proxmox Cloudflare Tunnel (74451ffa…)<br/>• resumes.hacolby.app -> http://192.168.1.51:8787<br/>• maestro.hacolby.app -> http://192.168.1.61:8787<br/>• VPC Services: GWS_INGEST (:8765) & FIRECRAWL (:3002)"]
         GWSW["google-workspace-mcp Worker<br/>• Hosted ReUI /health UI + /api/gsuite-health<br/>• Google OAuth 2.1 Vault & Keepalive<br/>• 12 DO Agents & Yjs CRDT Rooms + /mcp"]
-        CRW["core-resumes Worker<br/>• ReUI AddUnstructuredSourcesDialog & /health<br/>• /api/unstructured/* & Firewalled /api/career/kb/search<br/>• 14 DO Agents, 3 Workflows, Inbound Email, 3 R2 Buckets"]
-        CG["core-guardian Worker (GuardianRpc)<br/>• Central AI Router, Budget Ledger & Kill-Switch<br/>• @cf/baai/bge-m3 (1,024d) & Multimodal Vision OCR"]
+        EMW["Thin Inbound Email Shim (core-resumes Worker)<br/>• job-pipeline@hacolby.app -> POST /api/email/inbound<br/>• R2 Buckets & Cloudflare Images"]
+        CG["core-guardian Worker<br/>• Central AI Router, Budget Ledger & Kill-Switch<br/>• @cf/baai/bge-m3 (1,024d) & Multimodal Vision OCR"]
     end
 
-    subgraph Tunnels["Cloudflare Tunnels & Hyperdrive (Encrypted Edge <-> Home LAN Bridge)"]
-        VPCT["proxmox Tunnel (74451ffa…)<br/>VPC Services: GWS_INGEST (:8765) & FIRECRAWL (:3002)"]
-        HD["Cloudflare Hyperdrive TLS Pools<br/>core-resumes-lxc104 & postgres-lxc109"]
+    subgraph LXC104["Proxmox LXC 104 • core-resumes Dedicated Server (192.168.1.51, vg_sda 5.5 TB Pool)"]
+        NODE["core-resumes.service • @astrojs/node Standalone (:8787, 6 GiB Heap)<br/>• Consolidated ReUI Frame Frontend (Codex FE-01..FE-10 + Unstructured Dialog)<br/>• Native Node ws WebSockets & Long-Running Agent/Pipeline Runners (No DOs/Workflows)<br/>• scripts/start-node.mjs Secret Bootstrap via tokens-tunnel (:7700)"]
+        PG104["PostgreSQL 17 + pgvector (127.0.0.1:5432, < 0.1 ms Loopback)<br/>• core_resumes: app.*, jobs.*, career.kb_* HNSW vector(1024)"]
     end
 
-    subgraph Proxmox["Proxmox Home LAN (192.168.1.0/24 — Stateful DB & Heavy Python/Browser Work Workers Cannot Run)"]
-        LXC156["LXC 156 • gws-ingest Python FastAPI (192.168.1.234:8765)<br/>• Heavy multi-account Drive folder tree & 15 MB binary/MD pulls<br/>• Tabbed Docs AST (docs_get_json), Gmail sync & sha256 dedup<br/>• GET /api/health (JSON) + GET /health (HTML/JSON)"]
-        PG["LXC 104 / LXC 109 • Hosted PostgreSQL 17 + pgvector (:5432)<br/>• core_resumes: app.*, jobs.*, career.kb_* HNSW vector(1024)<br/>• google_workspace: gws.drive_files, file_contents, ingest_jobs"]
+    subgraph Proxmox["Proxmox Sibling LXCs & VMs (192.168.1.0/24 Direct LAN)"]
+        LXC156["LXC 156 • gws-ingest Python FastAPI (192.168.1.234:8765)<br/>• Heavy multi-account Drive folder tree & 15 MB binary/MD pulls<br/>• Tabbed Docs AST (docs_get_json), Gmail sync & sha256 dedup<br/>• GET /api/health (JSON) + GET /health (HTML/JSON) -> LXC 109 gws.* PG"]
         LXC163["LXC 163 • Self-Hosted Firecrawl (192.168.1.7:3002)<br/>• Startup website, description, logo & ATS board discovery"]
         VM131["VM 131 • BrowserOS Chromium (192.168.1.68:9200 via SSH :22)<br/>• Settled DOM rendering for Wonsulting & JS-heavy pages"]
-        PYING["claude-farm-1 LXC / Mac • unstructured-ingest (uv Python + Docling)<br/>• PyTorch/C++ Docling HybridChunker (exceeds 128 MB Worker RAM)<br/>• Substack Vol. 040 parser + ATS verifier + Drive AST profiler"]
+        PYING["claude-farm-1 LXC / Mac • unstructured-ingest (uv Python + Docling)<br/>• PyTorch/C++ Docling HybridChunker + Substack Vol. 040 parser<br/>• ATS board verifier + Drive template AST profiler"]
         VM132["VM 132 • jobpipe Continuous ATS Daemon<br/>• Consumes LISTEN/NOTIFY jobpipe & stages discovered startup jobs"]
     end
 
-    GWSW -->|"env.GWS_INGEST VPC"| VPCT --> LXC156
-    CRW -->|"env.FIRECRAWL VPC"| VPCT --> LXC163
-    GWSW & CRW -->|"Drizzle SQL"| HD --> PG
-    GWSW & CRW & LXC156 & PYING -->|"All AI / Embeddings / OCR"| CG
+    CFT ==>|"HTTP & WebSocket"| NODE
+    EMW -->|"Bearer WORKER_API_KEY"| CFT
+    GWSW -->|"env.GWS_INGEST VPC"| CFT --> LXC156
+    NODE <==>|"< 0.1 ms Loopback SQL"| PG104
+    GWSW & NODE & LXC156 & PYING -->|"All AI / Embeddings / OCR"| CG
     LXC156 -->|"/mcp code_mode_run"| GWSW
-    LXC156 -->|"< 1 ms LAN SQL"| PG
-    PYING -->|"LAN HTTP :8765"| LXC156
-    PYING -->|"LAN HTTP :3002"| LXC163
+    NODE & PYING -->|"LAN HTTP :8765"| LXC156
+    NODE & PYING -->|"LAN HTTP :3002"| LXC163
     PYING -->|"SSH :22 -> :9200"| VM131
-    PYING -->|"< 1 ms LAN SQL + NOTIFY jobpipe"| PG --> VM132
+    PYING -->|"LAN :5432 + NOTIFY jobpipe"| PG104 --> VM132
 ```
 
 ---
