@@ -20,6 +20,8 @@ export const jobKind = gws.enum("job_kind", [
   "embed_message",
   "embed_content",
   "index_drive_file",
+  /** Pull a Drive folder (`folder_id`) or file (`file_id`) through the Worker for `account`. */
+  "drive_pull",
 ]);
 export const jobStatus = gws.enum("job_status", ["queued", "running", "done", "error"]);
 
@@ -86,6 +88,15 @@ export const ingestJobs = gws.table(
     kind: jobKind("kind").notNull(),
     messageId: integer("message_id").references(() => gmailMessages.id, { onDelete: "cascade" }),
     attachmentId: integer("attachment_id").references(() => gmailAttachments.id, { onDelete: "cascade" }),
+    /** `index_drive_file` jobs: the stored Drive file this job works on. */
+    driveFileId: integer("drive_file_id").references(() => driveFiles.id, { onDelete: "cascade" }),
+    /** `drive_pull` jobs: which Google account to read as, and the Drive id to pull (folder OR file). */
+    account: text("account"),
+    folderId: text("folder_id"),
+    fileId: text("file_id"),
+    /** Colby Maestro provenance: the project (and, when known, the issue) this job serves. */
+    maestroProjectKey: text("maestro_project_key").notNull().default("google-workspace-mcp"),
+    maestroIssueId: integer("maestro_issue_id"),
     status: jobStatus("status").notNull().default("queued"),
     attempts: integer("attempts").notNull().default(0),
     runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
@@ -94,5 +105,8 @@ export const ingestJobs = gws.table(
     error: text("error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("ingest_jobs_claim_idx").on(t.status, t.runAfter)],
+  (t) => [
+    index("ingest_jobs_claim_idx").on(t.status, t.runAfter),
+    index("ingest_jobs_drive_file_idx").on(t.driveFileId),
+  ],
 );

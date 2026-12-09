@@ -74,6 +74,100 @@ def enqueue(conn: psycopg.Connection, kind: str, message_id: int | None = None, 
     return r is not None
 
 
+def enqueue_drive_pull(
+    conn: psycopg.Connection, account: str, *, folder_id: str | None = None, file_id: str | None = None,
+    maestro_issue_id: int | None = None, maestro_project_key: str = "google-workspace-mcp",
+) -> bool:
+    """Queue a `drive_pull` for exactly one of folder_id / file_id (bare Drive ids), as `account`.
+    Skipped when the same pull is already queued or running. Returns whether one was added."""
+    if bool(folder_id) == bool(file_id):
+        raise ValueError("drive_pull needs exactly one of folder_id or file_id")
+    if not account:
+        raise ValueError("drive_pull needs an account")
+    r = conn.execute(
+        "insert into gws.ingest_jobs (kind, account, folder_id, file_id, maestro_issue_id, maestro_project_key) "
+        "select 'drive_pull'::gws.job_kind, %s, %s, %s, %s, %s where not exists ("
+        "  select 1 from gws.ingest_jobs where kind='drive_pull' and status in ('queued','running') "
+        "  and account=%s and folder_id is not distinct from %s and file_id is not distinct from %s) returning id",
+        (account, folder_id, file_id, maestro_issue_id, maestro_project_key, account, folder_id, file_id),
+    ).fetchone()
+    return r is not None
+
+
+def claim_drive_pulls(conn: psycopg.Connection, worker: str, limit: int = 5, stale_minutes: int = 15) -> list[dict[str, Any]]:
+    return claim(conn, worker, limit, stale_minutes, kinds=["drive_pull"])
+
+
+def complete_drive_pull(conn: psycopg.Connection, job_id: int, drive_file_id: int | None = None) -> None:
+    """Mark a pull done. `drive_file_id` links a single-file pull to the stored gws.drive_files row."""
+    conn.execute(
+        "update gws.ingest_jobs set status='done', error=null, locked_by=null, "
+        "drive_file_id = coalesce(%s, drive_file_id) where id=%s and kind='drive_pull'",
+        (drive_file_id, job_id),
+    )
+
+
+def fail_drive_pull(conn: psycopg.Connection, job_id: int, error: str, attempts: int, max_attempts: int = 4) -> None:
+    """Retry with the queue's backoff, or park as `error` once attempts run out."""
+    finish(conn, job_id, error, max_attempts=max_attempts, attempts=attempts)
+
+
+def upsert_drive_file(
+    conn: psycopg.Connection, acc: int, drive_file_id: str, content: bytes | str, *, name: str | None = None,
+    mime_type: str | None = None, content_mime_type: str | None = None, parent_drive_id: str | None = None,
+    md5: str | None = None, modified_at: str | None = None, extraction_method: str | None = None,
+) -> dict[str, Any]:
+    """Store one Drive file, content-addressed. `content` is raw bytes, or exported Markdown/text (hashed as UTF-8
+    and kept as extracted_text). Identical content is stored once in gws.file_contents (a repeat or a copy
+    reuses the row, so nothing is embedded twice). `mime_type` is the file's own Google type, kept on
+    gws.drive_files even when `content` is an export; `content_mime_type` describes the stored bytes."""
+    import hashlib
+
+    raw = content.encode("utf-8") if isinstance(content, str) else content
+    sha = hashlib.sha256(raw).hexdigest()
+    text = content if isinstance(content, str) else None
+    with conn.transaction():
+        made = conn.execute(
+            "insert into gws.file_contents (sha256, size_bytes, mime_type, extracted_text, extraction_method) "
+            "values (%s, %s, %s, %s, %s::gws.extraction_method) on conflict (sha256) do nothing returning id",
+            (sha, len(raw), content_mime_type or mime_type, text, extraction_method),
+        ).fetchone()
+        cid = made["id"] if made else conn.execute("select id from gws.file_contents where sha256=%s", (sha,)).fetchone()["id"]
+        f = conn.execute(
+            "insert into gws.drive_files (account_id, drive_file_id, name, mime_type, parent_drive_id, md5, modified_at, content_id) "
+            "values (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s) "
+            "on conflict (account_id, drive_file_id) do update set name=coalesce(excluded.name, gws.drive_files.name), "
+            "mime_type=coalesce(excluded.mime_type, gws.drive_files.mime_type), "
+            "parent_drive_id=coalesce(excluded.parent_drive_id, gws.drive_files.parent_drive_id), "
+            "md5=coalesce(excluded.md5, gws.drive_files.md5), modified_at=coalesce(excluded.modified_at, gws.drive_files.modified_at), "
+            "content_id=excluded.content_id returning id",
+            (acc, drive_file_id, name, mime_type, parent_drive_id, md5, modified_at, cid),
+        ).fetchone()
+    return {"drive_file_pk": f["id"], "content_id": cid, "sha256": sha, "deduped": made is None}
+
+
+def enqueue_drive_file(conn: psycopg.Connection, drive_file_pk: int, maestro_issue_id: int | None = None) -> bool:
+    """Queue `index_drive_file` for a stored Drive file unless one is already queued/running."""
+    r = conn.execute(
+        "insert into gws.ingest_jobs (kind, drive_file_id, maestro_issue_id) "
+        "select 'index_drive_file'::gws.job_kind, %s, %s where not exists ("
+        "  select 1 from gws.ingest_jobs where kind='index_drive_file' and status in ('queued','running') and drive_file_id=%s) returning id",
+        (drive_file_pk, maestro_issue_id, drive_file_pk),
+    ).fetchone()
+    return r is not None
+
+
+def purge_completed_jobs(conn: psycopg.Connection, retention_days: int = 30) -> int:
+    """Delete `done` jobs older than the retention window (queued, running and error rows are never touched).
+    Age is measured from when the job was last claimed, falling back to creation. Returns rows deleted."""
+    if retention_days < 1:
+        raise ValueError("retention_days must be at least 1")
+    return conn.execute(
+        "delete from gws.ingest_jobs where status='done' and coalesce(locked_at, created_at) < now() - make_interval(days => %s)",
+        (retention_days,),
+    ).rowcount
+
+
 def record_hit(conn: psycopg.Connection, rule_id: int, message_id: int) -> None:
     conn.execute(
         "insert into gws.ingest_rule_hits (rule_id, message_id) select %s, %s "
@@ -82,15 +176,18 @@ def record_hit(conn: psycopg.Connection, rule_id: int, message_id: int) -> None:
     )
 
 
-def claim(conn: psycopg.Connection, worker: str, limit: int = 5, stale_minutes: int = 15) -> list[dict[str, Any]]:
-    """Take queued jobs (and ones a dead worker left running) with FOR UPDATE SKIP LOCKED."""
+def claim(conn: psycopg.Connection, worker: str, limit: int = 5, stale_minutes: int = 15, kinds: list[str] | None = None) -> list[dict[str, Any]]:
+    """Take queued jobs (and ones a dead worker left running) with FOR UPDATE SKIP LOCKED.
+    `kinds` limits the claim to those job kinds; None takes any."""
     return conn.execute(
         "update gws.ingest_jobs j set status='running', locked_by=%s, locked_at=now(), attempts=attempts+1 "
         "where j.id in (select id from gws.ingest_jobs where "
-        "  (status='queued' and run_after <= now()) or (status='running' and locked_at < now() - make_interval(mins => %s)) "
+        "  ((status='queued' and run_after <= now()) or (status='running' and locked_at < now() - make_interval(mins => %s))) "
+        "  and (%s::text[] is null or kind::text = any(%s::text[])) "
         "  order by run_after, id limit %s for update skip locked) "
-        "returning j.id, j.kind::text as kind, j.message_id, j.attachment_id, j.attempts",
-        (worker, stale_minutes, limit),
+        "returning j.id, j.kind::text as kind, j.message_id, j.attachment_id, j.drive_file_id, "
+        "j.account, j.folder_id, j.file_id, j.maestro_project_key, j.maestro_issue_id, j.attempts",
+        (worker, stale_minutes, kinds, kinds, limit),
     ).fetchall()
 
 
