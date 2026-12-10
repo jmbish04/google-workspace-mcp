@@ -6,8 +6,9 @@ from urllib.parse import parse_qs, urlparse
 
 _BARE_ID = re.compile(r"^[A-Za-z0-9_-]{25,80}$")
 _HOSTS = ("drive.google.com", "docs.google.com")
-# /folders/<id>, /d/<id> (file, document, spreadsheets, presentation, forms), /document/d/<id>/edit
-_PATH_ID = re.compile(r"/(?:folders|d)/([A-Za-z0-9_-]{25,80})(?:/|$)")
+# /folders/<id>, /d/<id> (file, document, spreadsheets, presentation, forms), /document/d/<id>/edit,
+# and a published form's /forms/d/e/<id>/viewform
+_PATH_ID = re.compile(r"/(?:folders|d(?:/e)?)/([A-Za-z0-9_-]{25,80})(?:/|$)")
 
 
 def extract_drive_id(value: str) -> str:

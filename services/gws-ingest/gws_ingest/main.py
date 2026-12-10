@@ -23,7 +23,7 @@ WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 def drain(conn, s: Settings, w: WorkerClient, max_rounds: int = 1000) -> dict[str, int]:
     done = failed = 0
     for _ in range(max_rounds):
-        batch = store.claim(conn, WORKER_ID)
+        batch = store.claim(conn, WORKER_ID, kinds=tuple(jobs.HANDLERS.keys()))
         if not batch:
             break
         for job in batch:

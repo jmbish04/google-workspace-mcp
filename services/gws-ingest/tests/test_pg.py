@@ -259,3 +259,41 @@ def test_purge_completed_jobs_keeps_everything_but_old_done_rows(conn):
     assert store.purge_completed_jobs(conn) == 0  # idempotent
     with pytest.raises(ValueError):
         store.purge_completed_jobs(conn, retention_days=0)
+
+
+def test_upsert_drive_file_fills_missing_text_on_a_content_hash_conflict(conn):
+    acc = store.account_id(conn, EMAIL)
+    body = "svc-test same bytes, text arrives second"
+    first = store.upsert_drive_file(conn, acc, "svc-test-fill-a", body.encode(), mime_type="text/plain")
+    assert conn.execute("select extracted_text from gws.file_contents where id=%s", (first["content_id"],)).fetchone()["extracted_text"] is None
+    second = store.upsert_drive_file(conn, acc, "svc-test-fill-b", body, mime_type="text/plain", extraction_method="plain")
+    assert second["deduped"] and second["content_id"] == first["content_id"]
+    fc = conn.execute("select extracted_text, extraction_method::text m from gws.file_contents where id=%s", (first["content_id"],)).fetchone()
+    assert (fc["extracted_text"], fc["m"]) == (body, "plain")
+    # an existing text is never overwritten by a later conflict
+    store.upsert_drive_file(conn, acc, "svc-test-fill-c", body, mime_type="text/plain", extraction_method="ocr")
+    assert conn.execute("select extraction_method::text m from gws.file_contents where id=%s", (first["content_id"],)).fetchone()["m"] == "plain"
+
+
+def test_enqueue_drive_file_records_the_given_maestro_project_key(conn):
+    acc = store.account_id(conn, EMAIL)
+    f = store.upsert_drive_file(conn, acc, "svc-test-pk", "svc-test pk", mime_type="text/plain")["drive_file_pk"]
+    assert store.enqueue_drive_file(conn, f, maestro_issue_id=100005792, maestro_project_key="svc-test-project") is True
+    assert conn.execute("select maestro_project_key p from gws.ingest_jobs where drive_file_id=%s", (f,)).fetchone()["p"] == "svc-test-project"
+
+
+def test_the_main_loop_claim_never_takes_drive_jobs_it_has_no_handler_for(conn):
+    acc = store.account_id(conn, EMAIL)
+    store.enqueue_drive_pull(conn, EMAIL, file_id="svc-test-unhandled")
+    f = store.upsert_drive_file(conn, acc, "svc-test-unhandled-f", "svc-test unhandled", mime_type="text/plain")["drive_file_pk"]
+    store.enqueue_drive_file(conn, f)
+    ours = conn.execute("select id from gws.ingest_jobs where account=%s or drive_file_id=%s", (EMAIL, f)).fetchall()
+    assert len(ours) == 2
+    for _ in range(50):  # drain everything the loop would take; other tests' rows are released below
+        if not store.claim(conn, "svc-test-loop", limit=100, kinds=tuple(jobs.HANDLERS.keys())):
+            break
+    r = conn.execute("select count(*) filter (where status='queued') q, count(*) n from gws.ingest_jobs where id = any(%s)",
+                     ([o["id"] for o in ours],)).fetchone()
+    assert r["q"] == r["n"] == 2  # still queued, attempts untouched
+    assert store.claim(conn, "svc-test-loop", kinds=()) == []
+    conn.execute("update gws.ingest_jobs set status='queued', locked_by=null, attempts=greatest(attempts-1,0) where locked_by='svc-test-loop'")

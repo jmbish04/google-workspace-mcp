@@ -129,10 +129,13 @@ def upsert_drive_file(
     with conn.transaction():
         made = conn.execute(
             "insert into gws.file_contents (sha256, size_bytes, mime_type, extracted_text, extraction_method) "
-            "values (%s, %s, %s, %s, %s::gws.extraction_method) on conflict (sha256) do nothing returning id",
+            "values (%s, %s, %s, %s, %s::gws.extraction_method) on conflict (sha256) do update set "
+            "extracted_text = coalesce(gws.file_contents.extracted_text, excluded.extracted_text), "
+            "extraction_method = coalesce(gws.file_contents.extraction_method, excluded.extraction_method) "
+            "returning id, (xmax = 0) as inserted",
             (sha, len(raw), content_mime_type or mime_type, text, extraction_method),
         ).fetchone()
-        cid = made["id"] if made else conn.execute("select id from gws.file_contents where sha256=%s", (sha,)).fetchone()["id"]
+        cid = made["id"]
         f = conn.execute(
             "insert into gws.drive_files (account_id, drive_file_id, name, mime_type, parent_drive_id, md5, modified_at, content_id) "
             "values (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s) "
@@ -143,16 +146,19 @@ def upsert_drive_file(
             "content_id=excluded.content_id returning id",
             (acc, drive_file_id, name, mime_type, parent_drive_id, md5, modified_at, cid),
         ).fetchone()
-    return {"drive_file_pk": f["id"], "content_id": cid, "sha256": sha, "deduped": made is None}
+    return {"drive_file_pk": f["id"], "content_id": cid, "sha256": sha, "deduped": not made["inserted"]}
 
 
-def enqueue_drive_file(conn: psycopg.Connection, drive_file_pk: int, maestro_issue_id: int | None = None) -> bool:
+def enqueue_drive_file(
+    conn: psycopg.Connection, drive_file_pk: int, maestro_issue_id: int | None = None,
+    maestro_project_key: str = "google-workspace-mcp",
+) -> bool:
     """Queue `index_drive_file` for a stored Drive file unless one is already queued/running."""
     r = conn.execute(
-        "insert into gws.ingest_jobs (kind, drive_file_id, maestro_issue_id) "
-        "select 'index_drive_file'::gws.job_kind, %s, %s where not exists ("
+        "insert into gws.ingest_jobs (kind, drive_file_id, maestro_issue_id, maestro_project_key) "
+        "select 'index_drive_file'::gws.job_kind, %s, %s, %s where not exists ("
         "  select 1 from gws.ingest_jobs where kind='index_drive_file' and status in ('queued','running') and drive_file_id=%s) returning id",
-        (drive_file_pk, maestro_issue_id, drive_file_pk),
+        (drive_file_pk, maestro_issue_id, maestro_project_key, drive_file_pk),
     ).fetchone()
     return r is not None
 
@@ -176,9 +182,17 @@ def record_hit(conn: psycopg.Connection, rule_id: int, message_id: int) -> None:
     )
 
 
-def claim(conn: psycopg.Connection, worker: str, limit: int = 5, stale_minutes: int = 15, kinds: list[str] | None = None) -> list[dict[str, Any]]:
+def claim(
+    conn: psycopg.Connection, worker: str, limit: int = 5, stale_minutes: int = 15,
+    kinds: list[str] | tuple[str, ...] | None = None,
+) -> list[dict[str, Any]]:
     """Take queued jobs (and ones a dead worker left running) with FOR UPDATE SKIP LOCKED.
-    `kinds` limits the claim to those job kinds; None takes any."""
+    `kinds` limits the claim to those job kinds; None takes any. A worker loop must pass the kinds it
+    has handlers for, or it claims (and burns the attempts of) jobs nothing can run yet."""
+    if kinds is not None:
+        kinds = list(kinds)  # psycopg adapts a list, not a tuple, to text[]
+        if not kinds:
+            return []
     return conn.execute(
         "update gws.ingest_jobs j set status='running', locked_by=%s, locked_at=now(), attempts=attempts+1 "
         "where j.id in (select id from gws.ingest_jobs where "
