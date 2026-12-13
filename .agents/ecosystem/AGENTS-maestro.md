@@ -728,10 +728,13 @@ Do not block, and do not silently skip tracking:
    search" above. Most "unreachable" reports are this step skipped.
 1. `curl -s -o /dev/null -w '%{http_code}' https://maestro.hacolby.app/api/ping`
    — unauthenticated, so a non-200 here is the host, not your credential. If the
-   tunnel is down, probe the Worker fallback:
-   `curl -s -o /dev/null -w '%{http_code}' https://colby-maestro.hacolby.workers.dev/api/ping`.
+   tunnel is down or you are on the LAN, probe LXC 145 directly:
+   `curl -s -o /dev/null -w '%{http_code}' http://192.168.1.61/api/ping`.
+   (The Cloudflare Worker `colby-maestro.hacolby.workers.dev` is paused/off — do
+   not fall back to it or deploy to it.)
 2. If either host is up and MCP is genuinely not, use REST against it (above) —
-   the tunnel `maestro.hacolby.app` first, the Worker as fallback.
+   the tunnel `https://maestro.hacolby.app` first, LXC 145 `http://192.168.1.61`
+   on the LAN / as fallback.
 3. If both are down, keep working and **write the task and worklog entries as
    soon as it is back**. Say in your final message that tracking was deferred and
    why — a session whose work never appears in the tracker is invisible to

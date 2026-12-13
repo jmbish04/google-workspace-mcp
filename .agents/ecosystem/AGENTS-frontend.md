@@ -1024,13 +1024,13 @@ Carried forward — these are still non-negotiable on every UI:
   `@hono/zod-openapi` and Zod. `/scalar` and `/swagger` render that live document.
   Never a hand-written or committed spec file.
 - **`/docs`** overview + `/docs/{page}` subpages — **built with
-  [Nimbus](https://github.com/cloudflare/nimbus), always** (see below)
+  [Nimbus](https://github.com/cloudflare/nimbus)** (see below for the one exception)
 
-### `/docs` is a Nimbus site. No exceptions. (Justin, 2026-10-21)
+### `/docs` is a Nimbus site. One exception. (Justin, 2026-10-21, narrowed 2026-12-12)
 
 Technical docs under `/docs` are built with `cloudflare/nimbus`. Do not hand-roll
-docs pages in the app's own Astro routes, and do not use Starlight, Docusaurus,
-VitePress or MkDocs.
+docs pages in the app's own Astro routes, and do not use Docusaurus, VitePress or
+MkDocs.
 
 - **New docs:** `npx @cloudflare/create-nimbus-docs@latest`. **An existing Astro
   app:** `pnpm exec nimbus-docs init` adopts it in place.
@@ -1045,6 +1045,26 @@ VitePress or MkDocs.
   changes between minor releases. Read the changelog before you upgrade.
 - Nimbus ships `/llms.txt`, `/llms-full.txt` and a Markdown copy of each page by
   default. Do not remove them; agents read the docs through them.
+
+#### The one exception
+
+**A standalone reference site for a single Worker may use Starlight.** That is a
+site whose whole job is to document one service's own
+surface, with no product UI beside it — the reference pages are the app. Anything
+with a product, a dashboard or an app shell is not this, and stays on Nimbus.
+
+Justin, 2026-12-12, narrowing his own 2026-10-21 rule after
+`jmbish04/woodpecker-mcp` shipped a 7-page Starlight site on his direct
+instruction. The record, including the two options he turned down, is
+`docs/decisions/2026-11-28-starlight-vs-nimbus-for-docs.md` in that repo. The
+reason the rule moved rather than the site: a rule reading "no exceptions" with a
+live exception behind it teaches the next agent to ignore the rule, which costs
+more than the one site it would have caught.
+
+Taking the exception costs you what Nimbus gives for free, so pay it by hand:
+Starlight ships no `/llms.txt`, no `/llms-full.txt` and no Markdown copy of each
+page, and agents read the docs through those.
+
 - **Settings** (`/settings`) — persisted to D1 or SQLite, never localStorage
 - **Tags** (`/settings/tags`) — a real `tags` + `tag_mappings` vocabulary, never a
   comma-separated column: it cannot be indexed, coloured, or deduped
