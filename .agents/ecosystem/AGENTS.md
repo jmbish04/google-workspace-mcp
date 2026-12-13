@@ -1554,6 +1554,12 @@ belong in the main session. Hand them to the control plane instead of spending
 context on them — file a `docs` proposal through the maestro MCP (below). Keep
 the task status and worklog current while it runs.
 
+**An agent on claude-farm-1 or claude-farm-2 starts through `assign`, and only through
+`assign`.** A hook refuses a direct `claude -p`, `codex exec`, `agy -p` or `pi -p` there.
+From this Mac: `assign <agy|codex|claude|ollama> --host claude-farm-1 --cwd <dir> --issue <id>
+-p "<task>"`. Leave the model and the reviewer out and core-guardian picks both. See and steer
+runs with `assign sessions`, `join`, `steer` and `stop`. The rest is the `claude-farm` skill.
+
 ## The colby-maestro MCP is the Worker connector — use it, every time
 
 **There is one colby-maestro MCP: the Worker's.** Every issue, claim, worklog
@@ -1566,18 +1572,15 @@ entry, plan, room, briefing and proposal goes through it. It is pre-approved (se
 | **MCP endpoint** | `https://maestro.hacolby.app/mcp` |
 | **Auth** | `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` |
 | **OpenAPI** (the HTTP fallback) | `https://maestro.hacolby.app/openapi.json` |
-| **If the tunnel is down** | the Worker at `https://colby-maestro.hacolby.workers.dev` serves the same routes under the same auth |
+| **If on LAN or tunnel is down** | `http://192.168.1.61` (LXC 145 direct LAN API; the Cloudflare Worker `colby-maestro.hacolby.workers.dev` is **PAUSED / OFF** due to isolate memory & cost — never deploy to it or fall back to it) |
 
-**Prefer the tunnel, `maestro.hacolby.app`.** It is a Cloudflare tunnel to the
-colby-maestro app running locally, and it is the primary host for every
-agent-facing link: faster than the Worker, it sidesteps the recurring
-`exceeded Worker memory` error, and it keeps this traffic off billable Worker
-requests. It serves the same surface — `/mcp`, `/llms.txt`, `/openapi.json` and
-`/api/*` — under the same `WORKER_API_KEY` bearer. When it is unreachable, fall
-back to the Worker at `colby-maestro.hacolby.workers.dev`, which answers the
-identical API; the auth never changes. Tunnel-primary governs the manual links
-and REST calls here; the `mcp__colby-maestro__*` connector still routes through
-the Worker (via `mcp-remote`, per `servers.json`) until that config is repointed.
+**Prefer the tunnel, `https://maestro.hacolby.app` (with LAN `http://192.168.1.61` as fallback).**
+Colby Maestro is hosted locally on Proxmox LXC 145 (`192.168.1.61`), not on
+Cloudflare Workers (the Worker is paused/off because of cost and isolate memory
+limits). Use `https://maestro.hacolby.app` as the default endpoint, and use
+`http://192.168.1.61` directly when running on the LAN or if the tunnel is
+unreachable. Both serve `/mcp`, `/llms.txt`, `/openapi.json`, and `/api/*`
+under the same `WORKER_API_KEY` bearer.
 
 **`llms.txt` is the first read for any Maestro work, and it outranks this
 chapter.** It is short on purpose, it is served as a static asset so a plain GET
@@ -1768,6 +1771,14 @@ colby-maestro repo.
 ---
 
 ---
+# Check `ecosystem-catalog` before building workflows, skills, or MCPs
+
+Before building a new workflow or adding a new MCP server or skill, query the
+`ecosystem-catalog` MCP (`search`, `get_schema`) to inspect existing upstream
+patterns and check `estimated_token_footprint`. Keep active MCPs and skills
+minimal to stay well under Antigravity's tool cap and keep Claude Code fast;
+prefer project-scoped or distilled custom skills (`< 500` tokens) over broad
+global plugins.
 # End of session — propose improvements upstream
 
 **Before you finish, ask whether the work you just did should change the shared
