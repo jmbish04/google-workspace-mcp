@@ -2024,6 +2024,66 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "ingest_jobs_active_folder_pull_uq": {
+          "name": "ingest_jobs_active_folder_pull_uq",
+          "columns": [
+            {
+              "expression": "account",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "folder_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"gws\".\"ingest_jobs\".\"status\" in ('queued', 'running') and \"gws\".\"ingest_jobs\".\"folder_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingest_jobs_active_file_pull_uq": {
+          "name": "ingest_jobs_active_file_pull_uq",
+          "columns": [
+            {
+              "expression": "account",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"gws\".\"ingest_jobs\".\"status\" in ('queued', 'running') and \"gws\".\"ingest_jobs\".\"file_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ingest_jobs_active_index_drive_file_uq": {
+          "name": "ingest_jobs_active_index_drive_file_uq",
+          "columns": [
+            {
+              "expression": "drive_file_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"gws\".\"ingest_jobs\".\"status\" in ('queued', 'running') and \"gws\".\"ingest_jobs\".\"kind\" = 'index_drive_file'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {

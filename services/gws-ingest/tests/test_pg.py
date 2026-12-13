@@ -127,6 +127,7 @@ def test_queue_claims_each_job_once_under_contention_and_retries_with_backoff(co
     store.finish(conn, job["id"], "boom", attempts=job["attempts"])
     r = conn.execute("select status::text s, run_after > now() as later from gws.ingest_jobs where id=%s", (job["id"],)).fetchone()
     assert r["s"] == "queued" and r["later"]
+    conn.execute("update gws.ingest_jobs set status='running' where id=%s", (job["id"],))  # claimed again
     store.finish(conn, job["id"], "boom", attempts=4)
     assert conn.execute("select status::text s from gws.ingest_jobs where id=%s", (job["id"],)).fetchone()["s"] == "error"
 
@@ -239,6 +240,7 @@ def test_drive_pull_complete_and_fail(conn):
     store.fail_drive_pull(conn, bad["id"], "403 no access", attempts=bad["attempts"])
     r = conn.execute("select status::text s, error e, run_after > now() later from gws.ingest_jobs where id=%s", (bad["id"],)).fetchone()
     assert r["s"] == "queued" and r["e"] == "403 no access" and r["later"]  # backoff, not dropped
+    conn.execute("update gws.ingest_jobs set status='running' where id=%s", (bad["id"],))  # claimed again
     store.fail_drive_pull(conn, bad["id"], "403 no access", attempts=4)
     assert conn.execute("select status::text s from gws.ingest_jobs where id=%s", (bad["id"],)).fetchone()["s"] == "error"
 
@@ -307,3 +309,108 @@ def test_drive_pull_dedupe_is_per_account_and_the_claim_returns_the_queued_accou
     assert store.enqueue_drive_pull(conn, EMAIL2, file_id="svc-test-shared") is False
     got = [j for j in store.claim_drive_pulls(conn, "w1", limit=50) if j["file_id"] == "svc-test-shared"]
     assert sorted(j["account"] for j in got) == sorted([EMAIL, EMAIL2])
+
+
+def _status(conn, job_id):
+    return conn.execute(
+        "select status::text s, locked_by lb, error e, drive_file_id d from gws.ingest_jobs where id=%s", (job_id,)
+    ).fetchone()
+
+
+@pytest.mark.parametrize("kind", ["folder_pull", "file_pull", "index_drive_file"])
+def test_concurrent_duplicate_enqueues_coalesce(conn, kind):
+    """The second enqueue starts while the first is still uncommitted, so a check-then-insert cannot see it."""
+    acc = store.account_id(conn, EMAIL)
+    if kind == "index_drive_file":
+        f = store.upsert_drive_file(conn, acc, "svc-test-race", "svc-test race", mime_type="text/plain")["drive_file_pk"]
+        add = lambda c: store.enqueue_drive_file(c, f)
+        where, args = "drive_file_id=%s", (f,)
+    else:
+        column = "folder_id" if kind == "folder_pull" else "file_id"
+        add = lambda c: store.enqueue_drive_pull(c, EMAIL, **{column: "svc-test-race"})
+        where, args = f"account=%s and {column}='svc-test-race'", (EMAIL,)
+
+    first, second = store.connect(DSN), store.connect(DSN)
+    result: list = []
+
+    def run_second():
+        try:
+            result.append(add(second))
+        except Exception as e:  # surfaced by the assert below instead of dying in the thread
+            result.append(e)
+
+    try:
+        t = threading.Thread(target=run_second)
+        with first.transaction():
+            assert add(first) is True
+            t.start()
+            t.join(timeout=2)  # with the unique index it is still blocked on `first` here
+        t.join(timeout=30)
+        assert result == [False]
+        assert conn.execute(f"select count(*) n from gws.ingest_jobs where {where}", args).fetchone()["n"] == 1
+    finally:
+        first.close()
+        second.close()
+
+
+def test_a_finished_job_does_not_block_the_next_enqueue(conn):
+    """Only queued/running rows are unique: after done or error the same pull and index can be queued again."""
+    acc = store.account_id(conn, EMAIL)
+    f = store.upsert_drive_file(conn, acc, "svc-test-again", "svc-test again", mime_type="text/plain")["drive_file_pk"]
+    for status in ("done", "error"):
+        assert store.enqueue_drive_pull(conn, EMAIL, file_id="svc-test-again") is True
+        assert store.enqueue_drive_pull(conn, EMAIL, folder_id="svc-test-again") is True
+        assert store.enqueue_drive_file(conn, f) is True
+        conn.execute("update gws.ingest_jobs set status=%s::gws.job_status where account=%s or drive_file_id=%s", (status, EMAIL, f))
+
+
+def test_new_content_resets_indexed_and_same_content_keeps_it(conn):
+    acc = store.account_id(conn, EMAIL)
+
+    def put(body, **kw):
+        return store.upsert_drive_file(conn, acc, "svc-test-reindex", body, mime_type="text/plain", **kw)["drive_file_pk"]
+
+    def indexed(pk):
+        return conn.execute("select indexed from gws.drive_files where id=%s", (pk,)).fetchone()["indexed"]
+
+    pk = put("svc-test v1")
+    assert indexed(pk) is False
+    conn.execute("update gws.drive_files set indexed=true where id=%s", (pk,))
+    put("svc-test v1", name="renamed only")
+    assert indexed(pk) is True
+    put("svc-test v2")
+    assert indexed(pk) is False
+
+
+@pytest.mark.parametrize("action", ["complete", "fail", "finish_ok", "finish_error"])
+def test_a_stale_worker_cannot_overwrite_a_reclaimed_job(conn, action):
+    acc = store.account_id(conn, EMAIL)
+    f = store.upsert_drive_file(conn, acc, "svc-test-lease", "svc-test lease")["drive_file_pk"]
+    store.enqueue_drive_pull(conn, EMAIL, file_id="svc-test-lease")
+    jid = conn.execute("select id from gws.ingest_jobs where account=%s and file_id='svc-test-lease'", (EMAIL,)).fetchone()["id"]
+
+    def claim_as(worker):
+        assert jid in [j["id"] for j in store.claim_drive_pulls(conn, worker, limit=100)]
+
+    def act(worker):
+        if action == "complete":
+            return store.complete_drive_pull(conn, jid, drive_file_id=f, worker_id=worker)
+        if action == "fail":
+            return store.fail_drive_pull(conn, jid, "boom", attempts=4, worker_id=worker)
+        return store.finish(conn, jid, None if action == "finish_ok" else "boom", attempts=4, worker_id=worker)
+
+    claim_as("svc-stale")
+    conn.execute("update gws.ingest_jobs set locked_at = now() - interval '1 hour' where id=%s", (jid,))
+    claim_as("svc-fresh")
+
+    before = _status(conn, jid)
+    assert act("svc-stale") is False
+    assert _status(conn, jid) == before and before["lb"] == "svc-fresh"
+
+    assert act("svc-fresh") is True
+    after = _status(conn, jid)
+    assert after["s"] == ("done" if action in ("complete", "finish_ok") else "error") and after["lb"] is None
+    # no longer running: a late call changes nothing, with or without a worker id
+    assert act("svc-fresh") is False
+    assert act(None) is False
+    assert _status(conn, jid) == after

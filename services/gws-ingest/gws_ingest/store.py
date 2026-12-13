@@ -84,12 +84,14 @@ def enqueue_drive_pull(
         raise ValueError("drive_pull needs exactly one of folder_id or file_id")
     if not account:
         raise ValueError("drive_pull needs an account")
+    # Naming the conflict target makes a missing index an error instead of silently allowing duplicates.
+    target = "folder_id" if folder_id else "file_id"
     r = conn.execute(
         "insert into gws.ingest_jobs (kind, account, folder_id, file_id, maestro_issue_id, maestro_project_key) "
-        "select 'drive_pull'::gws.job_kind, %s, %s, %s, %s, %s where not exists ("
-        "  select 1 from gws.ingest_jobs where kind='drive_pull' and status in ('queued','running') "
-        "  and account=%s and folder_id is not distinct from %s and file_id is not distinct from %s) returning id",
-        (account, folder_id, file_id, maestro_issue_id, maestro_project_key, account, folder_id, file_id),
+        "values ('drive_pull', %s, %s, %s, %s, %s) "
+        f"on conflict (account, {target}) where status in ('queued','running') and {target} is not null "
+        "do nothing returning id",
+        (account, folder_id or None, file_id or None, maestro_issue_id, maestro_project_key),
     ).fetchone()
     return r is not None
 
@@ -98,18 +100,29 @@ def claim_drive_pulls(conn: psycopg.Connection, worker: str, limit: int = 5, sta
     return claim(conn, worker, limit, stale_minutes, kinds=["drive_pull"])
 
 
-def complete_drive_pull(conn: psycopg.Connection, job_id: int, drive_file_id: int | None = None) -> None:
-    """Mark a pull done. `drive_file_id` links a single-file pull to the stored gws.drive_files row."""
-    conn.execute(
+# A job may only be closed while it is `running`, and, when `worker_id` is given, only by the worker that
+# holds it: after a stale claim is taken over, the old worker's late result must change nothing.
+_LEASED = " where id=%s and status='running' and (%s::text is null or locked_by=%s)"
+
+
+def complete_drive_pull(
+    conn: psycopg.Connection, job_id: int, drive_file_id: int | None = None, worker_id: str | None = None,
+) -> bool:
+    """Mark a pull done. `drive_file_id` links a single-file pull to the stored gws.drive_files row.
+    Pass the claiming `worker_id`. Returns False, changing nothing, if that lease is gone."""
+    return conn.execute(
         "update gws.ingest_jobs set status='done', error=null, locked_by=null, "
-        "drive_file_id = coalesce(%s, drive_file_id) where id=%s and kind='drive_pull'",
-        (drive_file_id, job_id),
-    )
+        "drive_file_id = coalesce(%s, drive_file_id)" + _LEASED + " and kind='drive_pull'",
+        (drive_file_id, job_id, worker_id, worker_id),
+    ).rowcount == 1
 
 
-def fail_drive_pull(conn: psycopg.Connection, job_id: int, error: str, attempts: int, max_attempts: int = 4) -> None:
-    """Retry with the queue's backoff, or park as `error` once attempts run out."""
-    finish(conn, job_id, error, max_attempts=max_attempts, attempts=attempts)
+def fail_drive_pull(
+    conn: psycopg.Connection, job_id: int, error: str, attempts: int, max_attempts: int = 4,
+    worker_id: str | None = None,
+) -> bool:
+    """Retry with the queue's backoff, or park as `error` once attempts run out. Lease rules as `finish`."""
+    return finish(conn, job_id, error, max_attempts=max_attempts, attempts=attempts, worker_id=worker_id)
 
 
 def upsert_drive_file(
@@ -143,7 +156,9 @@ def upsert_drive_file(
             "mime_type=coalesce(excluded.mime_type, gws.drive_files.mime_type), "
             "parent_drive_id=coalesce(excluded.parent_drive_id, gws.drive_files.parent_drive_id), "
             "md5=coalesce(excluded.md5, gws.drive_files.md5), modified_at=coalesce(excluded.modified_at, gws.drive_files.modified_at), "
-            "content_id=excluded.content_id returning id",
+            "content_id=excluded.content_id, "
+            "indexed=case when gws.drive_files.content_id is distinct from excluded.content_id then false "
+            "else gws.drive_files.indexed end returning id",
             (acc, drive_file_id, name, mime_type, parent_drive_id, md5, modified_at, cid),
         ).fetchone()
     return {"drive_file_pk": f["id"], "content_id": cid, "sha256": sha, "deduped": not made["inserted"]}
@@ -156,9 +171,10 @@ def enqueue_drive_file(
     """Queue `index_drive_file` for a stored Drive file unless one is already queued/running."""
     r = conn.execute(
         "insert into gws.ingest_jobs (kind, drive_file_id, maestro_issue_id, maestro_project_key) "
-        "select 'index_drive_file'::gws.job_kind, %s, %s, %s where not exists ("
-        "  select 1 from gws.ingest_jobs where kind='index_drive_file' and status in ('queued','running') and drive_file_id=%s) returning id",
-        (drive_file_pk, maestro_issue_id, maestro_project_key, drive_file_pk),
+        "values ('index_drive_file', %s, %s, %s) "
+        "on conflict (drive_file_id) where status in ('queued','running') and kind = 'index_drive_file' "
+        "do nothing returning id",
+        (drive_file_pk, maestro_issue_id, maestro_project_key),
     ).fetchone()
     return r is not None
 
@@ -205,16 +221,23 @@ def claim(
     ).fetchall()
 
 
-def finish(conn: psycopg.Connection, job_id: int, error: str | None, max_attempts: int = 4, attempts: int = 1) -> None:
+def finish(
+    conn: psycopg.Connection, job_id: int, error: str | None, max_attempts: int = 4, attempts: int = 1,
+    worker_id: str | None = None,
+) -> bool:
+    """Close or requeue a running job. Pass the claiming `worker_id`. Returns False, changing nothing,
+    if the job is no longer running under that lease."""
+    lease = (job_id, worker_id, worker_id)
     if error is None:
-        conn.execute("update gws.ingest_jobs set status='done', error=null, locked_by=null where id=%s", (job_id,))
+        cur = conn.execute("update gws.ingest_jobs set status='done', error=null, locked_by=null" + _LEASED, lease)
     elif attempts >= max_attempts:
-        conn.execute("update gws.ingest_jobs set status='error', error=%s, locked_by=null where id=%s", (error[:1000], job_id))
+        cur = conn.execute("update gws.ingest_jobs set status='error', error=%s, locked_by=null" + _LEASED, (error[:1000], *lease))
     else:  # retry with backoff 1, 4, 9 minutes
-        conn.execute(
-            "update gws.ingest_jobs set status='queued', error=%s, locked_by=null, run_after=now() + make_interval(mins => %s) where id=%s",
-            (error[:1000], attempts * attempts, job_id),
+        cur = conn.execute(
+            "update gws.ingest_jobs set status='queued', error=%s, locked_by=null, run_after=now() + make_interval(mins => %s)" + _LEASED,
+            (error[:1000], attempts * attempts, *lease),
         )
+    return cur.rowcount == 1
 
 
 def replace_message_chunks(conn: psycopg.Connection, message_pk: int, chunks: list[str], vecs: list[str], model: str) -> None:

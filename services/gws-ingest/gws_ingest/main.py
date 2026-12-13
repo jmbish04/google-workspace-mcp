@@ -29,12 +29,14 @@ def drain(conn, s: Settings, w: WorkerClient, max_rounds: int = 1000) -> dict[st
         for job in batch:
             try:
                 jobs.run_job(conn, s, job, worker=w)
-                store.finish(conn, job["id"], None)
+                error = None
                 done += 1
             except Exception as e:
                 log.warning("job %s (%s) failed: %s", job["id"], job["kind"], e)
-                store.finish(conn, job["id"], f"{type(e).__name__}: {e}", attempts=job["attempts"])
+                error = f"{type(e).__name__}: {e}"
                 failed += 1
+            if not store.finish(conn, job["id"], error, attempts=job["attempts"], worker_id=WORKER_ID):
+                log.warning("job %s (%s): lease lost, result not recorded", job["id"], job["kind"])
     return {"done": done, "failed": failed}
 
 
