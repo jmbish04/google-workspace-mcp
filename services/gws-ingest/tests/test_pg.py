@@ -12,6 +12,7 @@ DSN = os.environ.get("GWS_TEST_PG_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="GWS_TEST_PG_DSN not set")
 
 EMAIL = "svc-test@mailbox.test"
+EMAIL2 = "svc-test2@mailbox.test"
 
 
 class FakeWorker:
@@ -47,7 +48,7 @@ def conn():
     c = store.connect(DSN)
     yield c
     acc = c.execute("select id from gws.accounts where email=%s", (EMAIL,)).fetchone()
-    c.execute("delete from gws.ingest_jobs where account=%s", (EMAIL,))
+    c.execute("delete from gws.ingest_jobs where account in (%s, %s)", (EMAIL, EMAIL2))
     if acc:
         c.execute("delete from gws.drive_files where account_id=%s", (acc["id"],))  # cascades its ingest_jobs
         c.execute("delete from gws.ingest_jobs where message_id in (select id from gws.gmail_messages where account_id=%s)", (acc["id"],))
@@ -297,3 +298,12 @@ def test_the_main_loop_claim_never_takes_drive_jobs_it_has_no_handler_for(conn):
     assert r["q"] == r["n"] == 2  # still queued, attempts untouched
     assert store.claim(conn, "svc-test-loop", kinds=()) == []
     conn.execute("update gws.ingest_jobs set status='queued', locked_by=null, attempts=greatest(attempts-1,0) where locked_by='svc-test-loop'")
+
+
+def test_drive_pull_dedupe_is_per_account_and_the_claim_returns_the_queued_account(conn):
+    """The same folder/file queued under two accounts is two pulls; each claim carries its own account."""
+    assert store.enqueue_drive_pull(conn, EMAIL, file_id="svc-test-shared") is True
+    assert store.enqueue_drive_pull(conn, EMAIL2, file_id="svc-test-shared") is True  # other account: not a duplicate
+    assert store.enqueue_drive_pull(conn, EMAIL2, file_id="svc-test-shared") is False
+    got = [j for j in store.claim_drive_pulls(conn, "w1", limit=50) if j["file_id"] == "svc-test-shared"]
+    assert sorted(j["account"] for j in got) == sorted([EMAIL, EMAIL2])
