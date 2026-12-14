@@ -114,8 +114,8 @@ export type GwsIngestCounts = {
 };
 
 const DaemonHealthSchema = z.object({
-  status: z.string().optional(),
-  checks: z.record(z.string(), z.unknown()).optional(),
+  status: z.enum(["ok", "fail"]),
+  checks: z.record(z.string(), z.unknown()),
   error: z.unknown().optional(),
 });
 
@@ -325,7 +325,7 @@ export async function checkGwsIngestDaemon(env: Env): Promise<{
 
     const daemonStatus = parsed.data.status;
     const normalizedError = normalizeErrorValue(parsed.data.error);
-    const isOk = res.ok && (daemonStatus === "ok" || daemonStatus === undefined);
+    const isOk = res.ok && daemonStatus === "ok";
     if (!isOk) {
       return {
         status: "fail",

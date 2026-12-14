@@ -84,7 +84,7 @@ class HealthCoordinator {
       .from(healthResults)
       .where(eq(healthResults.runId, latest.id));
 
-    return { run: latest, results };
+    return { run: latest, results: sanitizePublicResults(results) };
   }
 
   // -----------------------------------------------------------------------
@@ -417,8 +417,42 @@ class HealthCoordinator {
       .select()
       .from(healthResults)
       .where(eq(healthResults.runId, runId));
-    return { run, results };
+    return { run, results: sanitizePublicResults(results) };
   }
+}
+
+/**
+ * Redact sensitive internal Postgres/VPC details from persisted `health_results`
+ * rows before returning them on the public `/api/health` and `/api/health/latest`
+ * read paths (including legacy pre-patch D1 rows).
+ */
+function sanitizePublicResults<
+  T extends { name: string; status: string; message?: string | null; details?: unknown },
+>(results: T[]): T[] {
+  if (!Array.isArray(results)) return [];
+  return results.map((row) => {
+    if (row.name === "postgres_hyperdrive") {
+      const message =
+        row.status === "ok"
+          ? "Postgres reachable via Hyperdrive; pgvector enabled"
+          : row.status === "warn"
+            ? "Postgres reachable via Hyperdrive, but pgvector extension is missing"
+            : row.status === "timeout"
+              ? POSTGRES_TIMEOUT_MESSAGE
+              : "Postgres unreachable through Hyperdrive";
+      return { ...row, message, details: null };
+    }
+    if (row.name === "gws_ingest_daemon") {
+      const message =
+        row.status === "ok"
+          ? "gws-ingest daemon reachable via VPC"
+          : row.status === "warn"
+            ? "gws-ingest daemon degraded"
+            : "gws-ingest daemon unreachable via VPC";
+      return { ...row, message, details: null };
+    }
+    return row;
+  });
 }
 
 function aggregateStatus(checks: CheckResult[]): "healthy" | "degraded" | "unhealthy" | "unknown" {
