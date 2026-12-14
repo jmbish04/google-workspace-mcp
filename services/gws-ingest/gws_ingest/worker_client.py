@@ -4,6 +4,7 @@ Reading a thread this way also stores it in Postgres (the Worker's cache writes 
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 from typing import Any, Callable
@@ -25,6 +26,9 @@ class PayloadTooLargeError(WorkerError):
 GOOGLE_APPS = "application/vnd.google-apps."
 GOOGLE_DOC = GOOGLE_APPS + "document"
 FOLDER_MIME = GOOGLE_APPS + "folder"
+MAX_DRIVE_BYTES = 15 * 1024 * 1024  # 15 MB ceiling for Drive downloads/exports
+MAX_FOLDER_DEPTH = 5
+_MAX_DRIVE_B64_LEN = ((MAX_DRIVE_BYTES + 2) // 3) * 4
 # Google-native files have no bytes; ask for a text export the index can use. Anything else keeps the Worker's default (PDF).
 EXPORT_AS = {
     GOOGLE_APPS + "document": "text/markdown",
@@ -104,7 +108,8 @@ class WorkerClient:
 
     def list_folder_files(
         self, folder: str, account: str | None = None, *, max_nodes: int = 2000,
-        include_folders: bool = False, mime_types: list[str] | tuple[str, ...] | None = None,
+        max_depth: int | None = None, include_folders: bool = False,
+        mime_types: list[str] | tuple[str, ...] | None = None,
     ) -> dict:
         """Every file under a Drive folder (id or URL), recursively, as one account.
 
@@ -119,6 +124,8 @@ class WorkerClient:
         keeps only those types (folders still follow `include_folders`)."""
         if max_nodes < 1:
             raise ValueError("max_nodes must be at least 1")
+        if max_depth is not None and not (1 <= max_depth <= MAX_FOLDER_DEPTH):
+            raise ValueError(f"max_depth must be between 1 and {MAX_FOLDER_DEPTH}")
         folder_id = extract_drive_id(folder)
         wanted = set(mime_types) if mime_types else None
         accounts = self._accounts(account)
@@ -137,6 +144,9 @@ class WorkerClient:
             files = []
             for e in tree.get("entries", []):
                 if e.get("trashed"):
+                    continue
+                rel_path = (e.get("path") or "").strip("/")
+                if max_depth is not None and rel_path and rel_path.count("/") >= max_depth:
                     continue
                 is_folder = bool(e.get("isFolder")) or e.get("mimeType") == FOLDER_MIME
                 if is_folder and not include_folders:
@@ -175,6 +185,13 @@ class WorkerClient:
         def go(a: str | None) -> dict:
             meta = self.tool("get_file_metadata", self._args({"fileId": file_id}, a))
             source = meta.get("mimeType") or ""
+            declared_size = meta.get("size")
+            if declared_size is not None:
+                try:
+                    if int(declared_size) > MAX_DRIVE_BYTES:
+                        raise PayloadTooLargeError(f"file size {declared_size} exceeds 15 MB ceiling ({MAX_DRIVE_BYTES} bytes)")
+                except (ValueError, TypeError):
+                    pass
             args: dict = {"fileId": file_id}
             if source == GOOGLE_DOC:
                 args["exportMimeType"] = export_mime_type
@@ -186,7 +203,15 @@ class WorkerClient:
                 if "File too large" in str(e):
                     raise PayloadTooLargeError(str(e)) from e
                 raise
-            raw = base64.b64decode(d.get("contentBase64") or "")
+            raw_b64 = "".join((d.get("contentBase64") or "").split())
+            if len(raw_b64) > _MAX_DRIVE_B64_LEN:
+                raise PayloadTooLargeError(f"encoded payload exceeds 15 MB ceiling ({MAX_DRIVE_BYTES} bytes)")
+            try:
+                raw = base64.b64decode(raw_b64, validate=True)
+            except (ValueError, binascii.Error) as e:
+                raise WorkerError(f"invalid base64 payload for {file_id}: {e}") from e
+            if len(raw) > MAX_DRIVE_BYTES:
+                raise PayloadTooLargeError(f"file size {len(raw)} exceeds 15 MB ceiling ({MAX_DRIVE_BYTES} bytes)")
             delivered = d.get("mimeType") or source
             out = {
                 "account": a, "file_id": file_id, "name": meta.get("name") or d.get("name"),
@@ -214,3 +239,8 @@ class WorkerClient:
         doc_id = extract_drive_id(doc)
 
         return self._first_account(account, lambda a: {**self._doc_ast(doc_id, a), "account": a})[1]
+
+    def check_drive_gateway(self, account: str | None = None) -> dict:
+        """Verify Drive OAuth + MCP gateway by reading metadata for the Drive root."""
+        acc, meta = self._first_account(account, lambda a: self.tool("get_file_metadata", self._args({"fileId": "root"}, a)))
+        return {"account": acc, "root_id": meta.get("id")}

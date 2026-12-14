@@ -8,7 +8,7 @@ import psycopg
 
 from . import store
 from .config import Settings
-from .rules import Decision, decide
+from .rules import Decision, decide, drive_rules_for_account
 from .worker_client import WorkerClient
 
 log = logging.getLogger("gws_ingest.poller")
@@ -42,7 +42,32 @@ def route_thread(conn: psycopg.Connection, acc: int, gmail_thread_id: str, rules
     return queued
 
 
-def poll_account(conn: psycopg.Connection, s: Settings, worker: WorkerClient, email: str) -> dict:
+def poll_drive_rules(
+    conn: psycopg.Connection, email: str, rules: list[dict] | None = None, *, is_primary: bool = True,
+) -> dict[str, int]:
+    """Enqueue `drive_pull` jobs for enabled `target = 'drive'` rules matching `email`."""
+    loaded = rules if rules is not None else store.load_rules(conn)
+    queued = {"drive_pulls": 0}
+    for t in drive_rules_for_account(loaded, email, is_primary=is_primary):
+        for fid in t.folder_ids:
+            if store.enqueue_drive_pull(
+                conn, email, folder_id=fid,
+                maestro_issue_id=t.maestro_issue_id, maestro_project_key=t.project_key,
+            ):
+                queued["drive_pulls"] += 1
+        for fid in t.file_ids:
+            if store.enqueue_drive_pull(
+                conn, email, file_id=fid,
+                maestro_issue_id=t.maestro_issue_id, maestro_project_key=t.project_key,
+            ):
+                queued["drive_pulls"] += 1
+    return queued
+
+
+def poll_account(
+    conn: psycopg.Connection, s: Settings, worker: WorkerClient, email: str, *, is_primary: bool | None = None,
+) -> dict:
+    primary = ((not s.accounts) or (email == s.accounts[0])) if is_primary is None else is_primary
     acc = store.account_id(conn, email)
     since = (store.get_cursor(conn, acc) or int(time.time()) - FIRST_RUN_LOOKBACK_S) - OVERLAP_S
     store.set_cursor(conn, acc, status="polling", advance=False)
@@ -50,7 +75,7 @@ def poll_account(conn: psycopg.Connection, s: Settings, worker: WorkerClient, em
     try:
         threads = worker.list_recent_thread_ids(since, account=email)
         rules = store.load_rules(conn)
-        out = {"threads": len(threads), "embed_message": 0, "extract_attachment": 0, "errors": 0}
+        out = {"threads": len(threads), "embed_message": 0, "extract_attachment": 0, "drive_pulls": 0, "errors": 0}
         for t in threads:
             try:
                 worker.index_thread(t, account=email, attachments=False)
@@ -60,6 +85,8 @@ def poll_account(conn: psycopg.Connection, s: Settings, worker: WorkerClient, em
             except Exception as e:  # one bad thread must not stall the mailbox
                 out["errors"] += 1
                 log.warning("thread %s failed: %s", t, e)
+        dq = poll_drive_rules(conn, email, rules=rules, is_primary=primary)
+        out["drive_pulls"] += dq["drive_pulls"]
         # Only advance the cursor to when this poll STARTED, and only if nothing failed,
         # so a failed thread is retried on the next pass.
         store.set_cursor(conn, acc, status="idle" if not out["errors"] else "partial", error=None, advance=out["errors"] == 0)
