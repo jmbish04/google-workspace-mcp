@@ -1,0 +1,84 @@
+---
+/**
+ * `/docs/health` — Dual LAN + Hosted Cloudflare Worker Health Reference.
+ */
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { Badge } from "@/components/reui/badge";
+import {
+  Frame,
+  FrameDescription,
+  FrameHeader,
+  FramePanel,
+  FrameTitle,
+} from "@/components/reui/frame";
+---
+
+<BaseLayout
+  title="Health Architecture & VPC Probes"
+  description="Reference for the hosted /health dashboard, /api/gsuite-health, /api/health, and the LXC 156 GWS_INGEST VPC probe."
+>
+  <div class="container mx-auto max-w-4xl space-y-6 px-4 py-12">
+    <div class="space-y-2">
+      <Badge variant="outline">Observability</Badge>
+      <h1 class="text-3xl font-bold tracking-tight">Health Architecture &amp; VPC Probes</h1>
+      <p class="text-muted-foreground">
+        Dual-surface health monitoring across the hosted Cloudflare Worker and the private LXC 156
+        <code>gws-ingest</code> daemon.
+      </p>
+    </div>
+
+    <Frame>
+      <FramePanel>
+        <FrameHeader>
+          <FrameTitle>Hosted Dashboard &amp; Worker APIs</FrameTitle>
+          <FrameDescription>
+            Live status at <code>{`${Astro.url.origin}/health`}</code>
+          </FrameDescription>
+        </FrameHeader>
+        <div class="space-y-3 p-4 text-sm text-muted-foreground">
+          <p>
+            <strong class="text-foreground">GET /api/gsuite-health</strong> — Live isolated probes
+            for D1 (<code>DB</code>), KV (<code>SESSIONS</code>), Secrets Store, Environment Vars,
+            Google OAuth, Workspace Events subscriptions, <code>postgres_hyperdrive</code> (6,000 ms
+            overall timeout, 5,500 ms Postgres <code>statement_timeout</code>; reports{" "}
+            <code>gws.drive_files</code>, <code>gws.file_contents</code>,{" "}
+            <code>gws.gmail_messages</code>, and <code>gws.ingest_jobs</code> counts), and{" "}
+            <code>gws_ingest_daemon</code> (strict single-deadline 3,500 ms bound over{" "}
+            <code>env.GWS_INGEST</code>, including <code>/health</code> 404 fallback).
+          </p>
+          <p>
+            <strong class="text-foreground">GET /api/health</strong> &amp;
+            <strong class="text-foreground">POST /api/health/run</strong> — D1-persisted diagnostic
+            runs covering D1, Workers AI, Draft Studio tables, Hyperdrive Postgres,
+            <code>gws_ingest_daemon</code>, and all 8 Durable Object agent pings.
+          </p>
+        </div>
+      </FramePanel>
+    </Frame>
+
+    <Frame>
+      <FramePanel>
+        <FrameHeader>
+          <FrameTitle>LXC 156 gws-ingest &amp; GWS_INGEST VPC Binding</FrameTitle>
+          <FrameDescription>
+            Private LAN endpoint <code>http://192.168.1.234:8765/api/health</code> (alias
+            <code>/health</code>)
+          </FrameDescription>
+        </FrameHeader>
+        <div class="space-y-3 p-4 text-sm text-muted-foreground">
+          <p>
+            The Worker reaches LXC 156 privately through the <code>GWS_INGEST</code> Cloudflare VPC
+            Service binding over the <code>proxmox</code> tunnel
+            (<code>74451ffa-0481-4f01-8fbc-9149214c714e</code>) without exposing port
+            <code>8765</code> to the public internet.
+          </p>
+          <p>
+            On LXC 156, both <code>GET /api/health</code> and <code>GET /health</code> verify
+            Postgres connectivity, Core Guardian embeddings, and Worker reachability, returning HTTP
+            <code>200</code> when healthy or <code>503</code> when any dependency fails.
+          </p>
+        </div>
+      </FramePanel>
+    </Frame>
+  </div>
+</BaseLayout>

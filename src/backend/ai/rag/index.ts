@@ -40,14 +40,20 @@ const MAX_CHARS_PER_CHUNK = 2000;
 
 /** Resolve the Vectorize binding for a corpus. */
 function indexFor(env: Env, corpus: RagCorpus): VectorizeIndex {
+  let idx: VectorizeIndex | undefined;
   switch (corpus) {
     case "emails":
-      return env.VECTORIZE_EMAILS;
+      idx = env.VECTORIZE_EMAILS;
+      break;
     case "docs":
-      return env.VECTORIZE_DOCS;
+      idx = env.VECTORIZE_DOCS;
+      break;
     case "general":
-      return env.VECTORIZE_GENERAL;
+      idx = env.VECTORIZE_GENERAL;
+      break;
   }
+  if (!idx) throw new Error(`Vectorize index for corpus "${corpus}" is not bound.`);
+  return idx;
 }
 
 /** Split text into ~2000-char chunks on paragraph boundaries where possible. */

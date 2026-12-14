@@ -15,6 +15,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { desc, eq, sql } from "drizzle-orm";
 
 import { healthRuns, healthResults } from "@db/schemas";
+import { checkGwsIngestDaemon } from "@/backend/api/routes/gsuite/gsuite-health";
 import { getDb } from "@/db";
 
 // ---------------------------------------------------------------------------
@@ -83,7 +84,7 @@ class HealthCoordinator {
       .from(healthResults)
       .where(eq(healthResults.runId, latest.id));
 
-    return { run: latest, results };
+    return { run: latest, results: sanitizePublicResults(results) };
   }
 
   // -----------------------------------------------------------------------
@@ -103,6 +104,7 @@ class HealthCoordinator {
       this.isolate("ai", "workers_ai_binding", () => this.checkWorkersAI()),
       this.isolate("database", "draft_studio_tables", () => this.checkDraftStudio()),
       this.isolate("database", "postgres_hyperdrive", () => this.checkPostgres()),
+      this.isolate("binding", "gws_ingest_daemon", () => this.checkGwsIngest()),
       ...AGENT_BINDINGS.map((d) => this.isolate("agents", d.name, () => this.pingAgent(d))),
     ]);
 
@@ -269,14 +271,16 @@ class HealthCoordinator {
       // Measured 2026-10-03: without this bound, an unreachable origin left
       // postgres.js waiting and POST /api/health/run returned 500 for every
       // check, not just this one — the instrument took down the panel.
-      const row = await withDeadline(
+      const data = await withDeadline(
         POSTGRES_CHECK_TIMEOUT_MS,
         withPg(this.env, async (_db, sql) => {
-          const r = await sql`select current_database() as db,
+          const r = await sql`select set_config('statement_timeout', '5500', false),
+                                     current_database() as db,
                                      (select extversion from pg_extension where extname = 'vector') as vector`;
-          return r[0] as { db: string; vector: string | null };
+          return { row: r[0] as { db: string; vector: string | null } };
         }),
       );
+      const { row } = data;
       if (!row?.db) {
         return { ...base, status: "fail", message: "Postgres answered but returned no row", durationMs: Date.now() - start };
       }
@@ -284,26 +288,42 @@ class HealthCoordinator {
         return {
           ...base,
           status: "warn",
-          message: `Connected to ${row.db}, but pgvector is NOT installed — RAG writes will fail`,
+          message: "Postgres reachable via Hyperdrive, but pgvector extension is missing",
           durationMs: Date.now() - start,
         };
       }
       return {
         ...base,
         status: "ok",
-        message: `Connected to ${row.db} via Hyperdrive; pgvector ${row.vector}`,
-        details: { database: row.db, pgvector: row.vector },
+        message: "Postgres reachable via Hyperdrive; pgvector enabled",
         durationMs: Date.now() - start,
       };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "Postgres unreachable through Hyperdrive";
+      const msg = error instanceof Error ? error.message : "";
+      const isTimeout = msg === POSTGRES_TIMEOUT_MESSAGE;
       return {
         ...base,
-        status: msg === POSTGRES_TIMEOUT_MESSAGE ? "timeout" : "fail",
-        message: msg,
+        status: isTimeout ? "timeout" : "fail",
+        message: isTimeout ? POSTGRES_TIMEOUT_MESSAGE : "Postgres unreachable through Hyperdrive",
         durationMs: Date.now() - start,
       };
     }
+  }
+
+  private async checkGwsIngest(): Promise<CheckResult> {
+    const res = await checkGwsIngestDaemon(this.env);
+    return {
+      category: "binding",
+      name: "gws_ingest_daemon",
+      status: res.status === "ok" ? "ok" : res.status === "degraded" ? "warn" : "fail",
+      message:
+        res.status === "ok"
+          ? "gws-ingest daemon reachable via VPC"
+          : res.status === "degraded"
+            ? "gws-ingest daemon degraded"
+            : "gws-ingest daemon unreachable via VPC",
+      durationMs: res.latencyMs,
+    };
   }
 
   private async checkWorkersAI(): Promise<CheckResult> {
@@ -397,8 +417,42 @@ class HealthCoordinator {
       .select()
       .from(healthResults)
       .where(eq(healthResults.runId, runId));
-    return { run, results };
+    return { run, results: sanitizePublicResults(results) };
   }
+}
+
+/**
+ * Redact sensitive internal Postgres/VPC details from persisted `health_results`
+ * rows before returning them on the public `/api/health` and `/api/health/latest`
+ * read paths (including legacy pre-patch D1 rows).
+ */
+function sanitizePublicResults<
+  T extends { name: string; status: string; message?: string | null; details?: unknown },
+>(results: T[]): T[] {
+  if (!Array.isArray(results)) return [];
+  return results.map((row) => {
+    if (row.name === "postgres_hyperdrive") {
+      const message =
+        row.status === "ok"
+          ? "Postgres reachable via Hyperdrive; pgvector enabled"
+          : row.status === "warn"
+            ? "Postgres reachable via Hyperdrive, but pgvector extension is missing"
+            : row.status === "timeout"
+              ? POSTGRES_TIMEOUT_MESSAGE
+              : "Postgres unreachable through Hyperdrive";
+      return { ...row, message, details: null };
+    }
+    if (row.name === "gws_ingest_daemon") {
+      const message =
+        row.status === "ok"
+          ? "gws-ingest daemon reachable via VPC"
+          : row.status === "warn"
+            ? "gws-ingest daemon degraded"
+            : "gws-ingest daemon unreachable via VPC";
+      return { ...row, message, details: null };
+    }
+    return row;
+  });
 }
 
 function aggregateStatus(checks: CheckResult[]): "healthy" | "degraded" | "unhealthy" | "unknown" {
@@ -470,15 +524,23 @@ const POSTGRES_CHECK_TIMEOUT_MS = 6000;
 const POSTGRES_TIMEOUT_MESSAGE = `Postgres did not answer within ${POSTGRES_CHECK_TIMEOUT_MS}ms through Hyperdrive`;
 
 /**
- * Reject if `work` has not settled in time. The losing promise is left to
- * settle on its own — a health probe must bound the REQUEST, and cannot
- * cancel an in-flight socket.
+ * Reject if `work` has not settled in time. Attaches a no-op `.catch` to `work`
+ * so a late rejection after timeout never triggers an unhandled rejection, and
+ * clears the timer when `work` wins.
  */
-function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(POSTGRES_TIMEOUT_MESSAGE)), ms)),
-  ]);
+async function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(POSTGRES_TIMEOUT_MESSAGE)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export const healthRouter = new OpenAPIHono<{ Bindings: Env }>();

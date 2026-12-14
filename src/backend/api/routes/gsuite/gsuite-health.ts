@@ -19,6 +19,7 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 
 import { checkD1 } from "@/backend/db/health";
+import { withPg } from "@/backend/db/postgres";
 import { checkSecrets, checkEnvVars } from "@/backend/utils/health";
 import { getDb } from "@/backend/db";
 import { googleAccounts } from "@db/schemas";
@@ -101,6 +102,255 @@ async function checkGoogleOAuth(
   return { status: anyDead ? "fail" : anyExposed ? "degraded" : "ok", accounts };
 }
 
+const POSTGRES_HYPERDRIVE_TIMEOUT_MS = 6000;
+const POSTGRES_STATEMENT_TIMEOUT_MS = 5500;
+const GWS_INGEST_TIMEOUT_MS = 3500;
+
+export type GwsIngestCounts = {
+  drive_files: number;
+  file_contents: number;
+  gmail_messages: number;
+  ingest_jobs: number;
+};
+
+const DaemonHealthSchema = z.object({
+  status: z.enum(["ok", "fail"]),
+  checks: z.record(z.string(), z.unknown()),
+  error: z.unknown().optional(),
+});
+
+function normalizeErrorValue(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+/**
+ * Race a promise against a strict timeout so an unreachable home tunnel cannot hang the Worker.
+ * Attaches a no-op `.catch` to `work` so a late rejection after timeout never triggers an
+ * unhandled rejection.
+ */
+async function withProbeTimeout<T>(ms: number, label: string, work: Promise<T>): Promise<T> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Isolate any unexpected throw from a health probe into a `fail` result. */
+async function isolateProbe<T extends { status: string }>(
+  fn: () => Promise<T>,
+): Promise<T | { status: "fail"; latencyMs: number; error: string }> {
+  const start = Date.now();
+  try {
+    return await fn();
+  } catch (e) {
+    return {
+      status: "fail" as const,
+      latencyMs: Date.now() - start,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+/**
+ * Probe Postgres via Hyperdrive and collect `gws.*` table counts with a strict 6,000 ms timeout.
+ */
+export async function checkPostgresHyperdrive(env: Env): Promise<{
+  status: "ok" | "fail" | "degraded";
+  latencyMs: number;
+  database?: string;
+  pgvector?: string | null;
+  counts?: GwsIngestCounts;
+  error?: string;
+}> {
+  const start = Date.now();
+  if (!(env as { HYPERDRIVE?: unknown }).HYPERDRIVE) {
+    return {
+      status: "fail",
+      latencyMs: Date.now() - start,
+      error: "env.HYPERDRIVE is not bound",
+    };
+  }
+
+  try {
+    const data = await withProbeTimeout(
+      POSTGRES_HYPERDRIVE_TIMEOUT_MS,
+      "postgres_hyperdrive",
+      withPg(env, async (_db, sql) => {
+        const [meta] = await sql<{ db: string; vector: string | null }[]>`
+          select set_config('statement_timeout', ${String(POSTGRES_STATEMENT_TIMEOUT_MS)}, false),
+                 current_database() as db,
+                 (select extversion from pg_extension where extname = 'vector') as vector
+        `;
+        const [counts] = await sql<GwsIngestCounts[]>`
+          select (select count(*)::int from gws.drive_files) as drive_files,
+                 (select count(*)::int from gws.file_contents) as file_contents,
+                 (select count(*)::int from gws.gmail_messages) as gmail_messages,
+                 (select count(*)::int from gws.ingest_jobs) as ingest_jobs
+        `;
+        return { meta, counts };
+      }),
+    );
+
+    if (!data.meta?.db) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        error: "Postgres answered but returned no database row",
+      };
+    }
+
+    if (!data.meta.vector) {
+      return {
+        status: "degraded",
+        latencyMs: Date.now() - start,
+        database: data.meta.db,
+        pgvector: null,
+        counts: data.counts,
+        error: "pgvector extension is not installed",
+      };
+    }
+
+    return {
+      status: "ok",
+      latencyMs: Date.now() - start,
+      database: data.meta.db,
+      pgvector: data.meta.vector,
+      counts: data.counts,
+    };
+  } catch (e) {
+    return {
+      status: "fail",
+      latencyMs: Date.now() - start,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+/**
+ * Probe LXC 156 `gws-ingest` daemon over the `GWS_INGEST` VPC service binding
+ * (`http://192.168.1.234:8765/api/health`) with a strict 3,500 ms `AbortSignal.timeout`.
+ */
+export async function checkGwsIngestDaemon(env: Env): Promise<{
+  status: "ok" | "fail" | "degraded";
+  latencyMs: number;
+  httpStatus?: number;
+  checks?: Record<string, unknown>;
+  error?: string;
+}> {
+  const start = Date.now();
+  const binding = (env as { GWS_INGEST?: Fetcher }).GWS_INGEST;
+  if (!binding || typeof binding.fetch !== "function") {
+    return {
+      status: "fail",
+      latencyMs: Date.now() - start,
+      error: "env.GWS_INGEST VPC service is not bound",
+    };
+  }
+
+  const deadlineMs = start + GWS_INGEST_TIMEOUT_MS;
+  const remainingMs = () => deadlineMs - Date.now();
+
+  try {
+    const firstBudget = remainingMs();
+    if (firstBudget <= 0) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        error: `gws_ingest_daemon timed out after ${GWS_INGEST_TIMEOUT_MS}ms`,
+      };
+    }
+
+    let res = await withProbeTimeout(
+      firstBudget,
+      "gws_ingest_daemon",
+      binding.fetch("http://192.168.1.234:8765/api/health", {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(firstBudget),
+      }),
+    );
+
+    if (res.status === 404) {
+      const fallbackBudget = remainingMs();
+      if (fallbackBudget <= 0) {
+        return {
+          status: "fail",
+          latencyMs: Date.now() - start,
+          httpStatus: 404,
+          error: `gws_ingest_daemon timed out after ${GWS_INGEST_TIMEOUT_MS}ms before /health fallback`,
+        };
+      }
+      res = await withProbeTimeout(
+        fallbackBudget,
+        "gws_ingest_daemon",
+        binding.fetch("http://192.168.1.234:8765/health", {
+          method: "GET",
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(fallbackBudget),
+        }),
+      );
+    }
+
+    let rawJson: unknown = null;
+    let jsonValid = true;
+    try {
+      rawJson = await res.json();
+    } catch {
+      jsonValid = false;
+    }
+
+    const parsed = jsonValid ? DaemonHealthSchema.safeParse(rawJson) : null;
+    if (!jsonValid || !parsed?.success) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        httpStatus: res.status,
+        error: `gws-ingest returned invalid health payload (HTTP ${res.status})`,
+      };
+    }
+
+    const daemonStatus = parsed.data.status;
+    const normalizedError = normalizeErrorValue(parsed.data.error);
+    const isOk = res.ok && daemonStatus === "ok";
+    if (!isOk) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        httpStatus: res.status,
+        checks: parsed.data.checks,
+        error: normalizedError ?? `gws-ingest returned HTTP ${res.status} (${daemonStatus ?? "unhealthy"})`,
+      };
+    }
+
+    return {
+      status: "ok",
+      latencyMs: Date.now() - start,
+      httpStatus: res.status,
+      checks: parsed.data.checks,
+    };
+  } catch (e) {
+    return {
+      status: "fail",
+      latencyMs: Date.now() - start,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
 /**
@@ -122,10 +372,10 @@ gsuiteHealthRouter.openapi(createRoute({
   },
 }), async (c) => {
   const probe = c.req.query("probe") === "1";
-  const [d1, kv, secrets, env, oauth, subscriptions] = await Promise.all([
-    checkD1(c.env),
+  const [d1, kv, secrets, env, oauth, subscriptions, postgres_hyperdrive, gws_ingest_daemon] = await Promise.all([
+    isolateProbe(() => checkD1(c.env)),
     // SESSIONS binding is the relevant KV for health checking
-    (async () => {
+    isolateProbe(async () => {
       const start = Date.now();
       try {
         await c.env.SESSIONS.get("__health");
@@ -133,20 +383,22 @@ gsuiteHealthRouter.openapi(createRoute({
       } catch (e) {
         return { status: "fail" as const, latencyMs: Date.now() - start, error: e instanceof Error ? e.message : String(e) };
       }
-    })(),
-    checkSecrets(c.env),
-    checkEnvVars(c.env),
-    checkGoogleOAuth(c.env, probe),
-    checkWorkspaceSubscriptions(c.env),
+    }),
+    isolateProbe(() => checkSecrets(c.env)),
+    isolateProbe(() => checkEnvVars(c.env)),
+    isolateProbe(() => checkGoogleOAuth(c.env, probe)),
+    isolateProbe(() => checkWorkspaceSubscriptions(c.env)),
+    isolateProbe(() => checkPostgresHyperdrive(c.env)),
+    isolateProbe(() => checkGwsIngestDaemon(c.env)),
   ]);
 
-  const modules = [d1, kv, secrets, env, oauth, subscriptions];
+  const modules = [d1, kv, secrets, env, oauth, subscriptions, postgres_hyperdrive, gws_ingest_daemon];
   const allOk = modules.every(r => r.status === "ok");
   const anyFail = modules.some(r => r.status === "fail");
 
   return c.json({
     status: allOk ? "ok" : anyFail ? "fail" : "degraded",
     timestamp: new Date().toISOString(),
-    checks: { d1, kv, secrets, env, oauth, subscriptions },
+    checks: { d1, kv, secrets, env, oauth, subscriptions, postgres_hyperdrive, gws_ingest_daemon },
   } as any, 200);
 });

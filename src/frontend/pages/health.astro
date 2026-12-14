@@ -12,7 +12,7 @@ import { HealthPanel } from "@/components/gsuite-agents/HealthPanel";
 
 <BaseLayout
   title="Service Health"
-  description="Live health dashboard for the Workspace hub — D1, KV, secrets, and environment probes with on-demand re-runs and a copy-for-agent fix prompt."
+  description="Live health dashboard for the Workspace hub — Worker bindings, Hyperdrive Postgres, LXC 156 gws-ingest VPC probe, and formatted ingest metrics."
 >
   <AuthGate authed={false} client:load />
   <HealthPanel client:load />

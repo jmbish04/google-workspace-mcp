@@ -7,6 +7,7 @@ Polls Gmail and Google Drive (through the Cloudflare Worker MCP gateway), applie
 - **Code directory:** `/opt/gws-ingest`
 - **Environment file:** `/etc/gws-ingest.env` (mode `0600`)
 - **Embeddings:** `@cf/baai/bge-m3` (1,024 dims) via Core Guardian (`CLOUDFLARE_AI_GATEWAY_TOKEN`).
+- **Cloudflare VPC & Hosted Health Dashboard:** Exposed privately to the Cloudflare Worker via the `GWS_INGEST` VPC service binding (`http://192.168.1.234:8765` over tunnel `74451ffa-0481-4f01-8fbc-9149214c714e`). Both `http://192.168.1.234:8765/api/health` (LAN) and `/health` on the hosted Worker (backed by `GET /api/gsuite-health` and `POST /api/health/run`) surface live daemon, Hyperdrive Postgres (`gws.drive_files`, `gws.file_contents`, `gws.gmail_messages`, `gws.ingest_jobs`), and Worker binding status.
 
 ## Authentication
 
