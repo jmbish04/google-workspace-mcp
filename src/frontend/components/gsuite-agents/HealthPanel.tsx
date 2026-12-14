@@ -30,6 +30,7 @@ import {
   XCircleIcon,
 } from "lucide-react";
 import * as React from "react";
+import { z } from "zod";
 
 import { CopyButton } from "@/components/CopyButton";
 import { Badge } from "@/components/reui/badge";
@@ -83,6 +84,61 @@ export type HealthReport = {
   timestamp: string;
   checks: Record<string, CheckResult>;
 };
+
+const NormalizedStatusSchema = z
+  .string()
+  .optional()
+  .transform((val): "ok" | "fail" | "degraded" =>
+    val === "ok" || val === "degraded" || val === "fail" ? val : "fail",
+  );
+
+const CheckResultSchema = z
+  .object({
+    status: NormalizedStatusSchema,
+    latencyMs: z.number().optional(),
+    error: z
+      .unknown()
+      .optional()
+      .transform((val) => {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === "string") return val;
+        try {
+          return JSON.stringify(val);
+        } catch {
+          return String(val);
+        }
+      }),
+    missing: z.array(z.string()).optional(),
+    database: z.string().optional(),
+    pgvector: z.string().nullable().optional(),
+    counts: z
+      .object({
+        drive_files: z.number().optional(),
+        file_contents: z.number().optional(),
+        gmail_messages: z.number().optional(),
+        ingest_jobs: z.number().optional(),
+      })
+      .optional(),
+    httpStatus: z.number().optional(),
+    checks: z.record(z.string(), z.unknown()).optional(),
+    accounts: z.array(z.unknown()).optional(),
+  })
+  .passthrough();
+
+export const HealthReportSchema = z.object({
+  status: NormalizedStatusSchema,
+  timestamp: z.string().optional().default(() => new Date().toISOString()),
+  checks: z.record(z.string(), CheckResultSchema).default({}),
+});
+
+/** Validate and normalize a raw `/api/gsuite-health` payload. */
+export function parseHealthReport(raw: unknown): HealthReport {
+  const parsed = HealthReportSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error("Malformed health report payload");
+  }
+  return parsed.data;
+}
 
 type OverallStatus = "ok" | "fail" | "degraded";
 
@@ -145,7 +201,8 @@ function formatCheckDetail(id: string, result: CheckResult): string {
   if (id === "gws_ingest_daemon") {
     const subKeys = result.checks ? Object.keys(result.checks) : [];
     const suffix = subKeys.length ? ` (${subKeys.join(", ")})` : "";
-    return `HTTP ${result.httpStatus ?? 200}${suffix}`;
+    const statusPart = result.httpStatus != null ? `HTTP ${formatCount(result.httpStatus)}` : "—";
+    return `${statusPart}${suffix}`;
   }
   if (Array.isArray(result.accounts)) {
     return `${formatCount(result.accounts.length)} account(s) checked`;
@@ -221,8 +278,8 @@ export function HealthPanel() {
         cache: "no-store",
       });
       if (!res.ok) throw new Error(`/api/gsuite-health returned ${res.status} ${res.statusText}`);
-      const data = (await res.json()) as HealthReport;
-      setReport(data);
+      const raw: unknown = await res.json();
+      setReport(parseHealthReport(raw));
     } catch (error) {
       setFailed(true);
       logError({
@@ -311,7 +368,7 @@ export function HealthPanel() {
     data: rows,
     columns,
     getRowId: (row) => row.id,
-    manualPagination: true,
+    initialState: { pagination: { pageSize: 50, pageIndex: 0 } },
   });
 
   const overall = report?.status ?? "fail";

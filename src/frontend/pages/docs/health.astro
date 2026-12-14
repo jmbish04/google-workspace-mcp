@@ -32,7 +32,7 @@ import {
         <FrameHeader>
           <FrameTitle>Hosted Dashboard &amp; Worker APIs</FrameTitle>
           <FrameDescription>
-            Live status at <code>https://google-workspace-mcp.hacolby.workers.dev/health</code>
+            Live status at <code>{`${Astro.url.origin}/health`}</code>
           </FrameDescription>
         </FrameHeader>
         <div class="space-y-3 p-4 text-sm text-muted-foreground">
@@ -40,9 +40,11 @@ import {
             <strong class="text-foreground">GET /api/gsuite-health</strong> — Live isolated probes
             for D1 (<code>DB</code>), KV (<code>SESSIONS</code>), Secrets Store, Environment Vars,
             Google OAuth, Workspace Events subscriptions, <code>postgres_hyperdrive</code> (6,000 ms
-            timeout; reports <code>gws.drive_files</code>, <code>gws.file_contents</code>,
-            <code>gws.gmail_messages</code>, and <code>gws.ingest_jobs</code> counts), and
-            <code>gws_ingest_daemon</code> (3,500 ms timeout over <code>env.GWS_INGEST</code>).
+            overall timeout, 5,500 ms Postgres <code>statement_timeout</code>; reports{" "}
+            <code>gws.drive_files</code>, <code>gws.file_contents</code>,{" "}
+            <code>gws.gmail_messages</code>, and <code>gws.ingest_jobs</code> counts), and{" "}
+            <code>gws_ingest_daemon</code> (strict single-deadline 3,500 ms bound over{" "}
+            <code>env.GWS_INGEST</code>, including <code>/health</code> 404 fallback).
           </p>
           <p>
             <strong class="text-foreground">GET /api/health</strong> &amp;

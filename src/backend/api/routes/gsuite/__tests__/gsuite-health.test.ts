@@ -29,9 +29,11 @@ import {
   checkPostgresHyperdrive,
   gsuiteHealthRouter,
 } from "../gsuite-health";
+import { healthRouter } from "../../health";
 import {
   CHECK_LABELS,
   buildAgentPrompt,
+  parseHealthReport,
   type HealthReport,
 } from "@/components/gsuite-agents/HealthPanel";
 import { formatCount, formatLatency } from "@/lib/format";
@@ -84,6 +86,7 @@ describe("GET /api/gsuite-health VPC & Hyperdrive isolation", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
@@ -180,6 +183,123 @@ describe("GET /api/gsuite-health VPC & Hyperdrive isolation", () => {
     expect(result.status).toBe("fail");
     expect(result.error).toContain("HYPERDRIVE");
   });
+
+  it("enforces a single shared 3,500ms deadline across /api/health 404 + /health fallback", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(new Response("Not Found", { status: 404 })), 2000);
+          }),
+      )
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    const env = makeBaseEnv({ GWS_INGEST: { fetch: fetchMock } });
+    const promise = checkGwsIngestDaemon(env);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(1500);
+
+    const result = await promise;
+    expect(result.status).toBe("fail");
+    expect(result.latencyMs).toBeLessThanOrEqual(3500);
+    expect(result.error).toContain("timed out");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces a 6,000ms deadline on hanging postgres_hyperdrive queries", async () => {
+    vi.useFakeTimers();
+    mocks.withPg.mockImplementationOnce(() => new Promise(() => {}));
+    const env = makeBaseEnv();
+
+    const promise = checkPostgresHyperdrive(env);
+    await vi.advanceTimersByTimeAsync(6000);
+
+    const result = await promise;
+    expect(result.status).toBe("fail");
+    expect(result.latencyMs).toBeLessThanOrEqual(6000);
+    expect(result.error).toContain("timed out after 6000ms");
+  });
+
+  it("handles malformed daemon JSON and non-string error objects cleanly", async () => {
+    const malformedEnv = makeBaseEnv({
+      GWS_INGEST: {
+        fetch: vi.fn().mockResolvedValue(new Response("not-json{{{", { status: 200 })),
+      },
+    });
+    const malformedRes = await checkGwsIngestDaemon(malformedEnv);
+    expect(malformedRes.status).toBe("fail");
+    expect(malformedRes.error).toContain("invalid health payload");
+
+    const objectErrEnv = makeBaseEnv({
+      GWS_INGEST: {
+        fetch: vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ status: "fail", error: { code: "E_DB", detail: "down" } }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      },
+    });
+    const objectErrRes = await checkGwsIngestDaemon(objectErrEnv);
+    expect(objectErrRes.status).toBe("fail");
+    expect(objectErrRes.error).toBe('{"code":"E_DB","detail":"down"}');
+  });
+});
+
+describe("Public POST /api/health/run sanitization", () => {
+  beforeEach(() => {
+    mocks.getDb.mockReturnValue({
+      insert: () => ({ values: vi.fn().mockResolvedValue(undefined) }),
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () => Promise.resolve([]),
+          }),
+        }),
+      }),
+    });
+    mocks.withPg.mockImplementation(async (_env, fn) => {
+      const sql = vi.fn().mockResolvedValueOnce([{ db: "secret_prod_db", vector: "0.8.0" }]);
+      return fn({}, sql);
+    });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("does not expose internal DB names, pgvector versions, counts, or nested daemon checks", async () => {
+    const env = makeBaseEnv({
+      DB: {
+        prepare: () => ({ first: vi.fn().mockResolvedValue({ ok: 1, n: 0 }) }),
+      },
+      AI: {},
+      EMAIL_DRAFT_ROOM: {},
+      GWS_INGEST: {
+        fetch: vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              status: "fail",
+              error: "http://192.168.1.234:8765 refused",
+              checks: { postgres: { ok: false, host: "192.168.1.50" } },
+            }),
+            { status: 503, headers: { "content-type": "application/json" } },
+          ),
+        ),
+      },
+    });
+
+    const res = await healthRouter.request("/run", { method: "POST" }, env);
+    expect(res.status).toBe(200);
+    const bodyText = await res.text();
+    expect(bodyText).not.toContain("secret_prod_db");
+    expect(bodyText).not.toContain("0.8.0");
+    expect(bodyText).not.toContain("192.168.1.234");
+    expect(bodyText).not.toContain("192.168.1.50");
+  });
 });
 
 describe("HealthPanel formatting and labels", () => {
@@ -209,5 +329,21 @@ describe("HealthPanel formatting and labels", () => {
     expect(prompt).toContain("postgres_hyperdrive");
     expect(prompt).toContain("gws_ingest_daemon");
     expect(prompt).toContain("74451ffa-0481-4f01-8fbc-9149214c714e");
+  });
+
+  it("normalizes non-string error objects and rejects malformed HealthPanel payloads", () => {
+    const normalized = parseHealthReport({
+      status: "weird_status",
+      timestamp: "2026-12-14T00:00:00.000Z",
+      checks: {
+        gws_ingest_daemon: {
+          status: "fail",
+          error: { reason: "timeout" },
+        },
+      },
+    });
+    expect(normalized.status).toBe("fail");
+    expect(normalized.checks.gws_ingest_daemon.error).toBe('{"reason":"timeout"}');
+    expect(() => parseHealthReport("not-an-object")).toThrow("Malformed health report payload");
   });
 });

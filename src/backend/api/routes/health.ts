@@ -274,29 +274,13 @@ class HealthCoordinator {
       const data = await withDeadline(
         POSTGRES_CHECK_TIMEOUT_MS,
         withPg(this.env, async (_db, sql) => {
-          const r = await sql`select current_database() as db,
+          const r = await sql`select set_config('statement_timeout', '5500', false),
+                                     current_database() as db,
                                      (select extversion from pg_extension where extname = 'vector') as vector`;
-          let counts: Record<string, number> | undefined;
-          try {
-            const [c] = await sql<{
-              drive_files: number;
-              file_contents: number;
-              gmail_messages: number;
-              ingest_jobs: number;
-            }[]>`
-              select (select count(*)::int from gws.drive_files) as drive_files,
-                     (select count(*)::int from gws.file_contents) as file_contents,
-                     (select count(*)::int from gws.gmail_messages) as gmail_messages,
-                     (select count(*)::int from gws.ingest_jobs) as ingest_jobs
-            `;
-            counts = c;
-          } catch {
-            // gws schema may not be migrated in every environment
-          }
-          return { row: r[0] as { db: string; vector: string | null }, counts };
+          return { row: r[0] as { db: string; vector: string | null } };
         }),
       );
-      const { row, counts } = data;
+      const { row } = data;
       if (!row?.db) {
         return { ...base, status: "fail", message: "Postgres answered but returned no row", durationMs: Date.now() - start };
       }
@@ -304,26 +288,23 @@ class HealthCoordinator {
         return {
           ...base,
           status: "warn",
-          message: `Connected to ${row.db}, but pgvector is NOT installed — RAG writes will fail`,
-          details: counts ? { database: row.db, counts } : { database: row.db },
+          message: "Postgres reachable via Hyperdrive, but pgvector extension is missing",
           durationMs: Date.now() - start,
         };
       }
       return {
         ...base,
         status: "ok",
-        message: `Connected to ${row.db} via Hyperdrive; pgvector ${row.vector}`,
-        details: counts
-          ? { database: row.db, pgvector: row.vector, counts }
-          : { database: row.db, pgvector: row.vector },
+        message: "Postgres reachable via Hyperdrive; pgvector enabled",
         durationMs: Date.now() - start,
       };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "Postgres unreachable through Hyperdrive";
+      const msg = error instanceof Error ? error.message : "";
+      const isTimeout = msg === POSTGRES_TIMEOUT_MESSAGE;
       return {
         ...base,
-        status: msg === POSTGRES_TIMEOUT_MESSAGE ? "timeout" : "fail",
-        message: msg,
+        status: isTimeout ? "timeout" : "fail",
+        message: isTimeout ? POSTGRES_TIMEOUT_MESSAGE : "Postgres unreachable through Hyperdrive",
         durationMs: Date.now() - start,
       };
     }
@@ -335,8 +316,12 @@ class HealthCoordinator {
       category: "binding",
       name: "gws_ingest_daemon",
       status: res.status === "ok" ? "ok" : res.status === "degraded" ? "warn" : "fail",
-      message: res.error ?? (res.status === "ok" ? "gws-ingest daemon healthy via GWS_INGEST VPC" : "gws-ingest daemon unhealthy"),
-      details: res.checks ? { httpStatus: res.httpStatus, checks: res.checks } : undefined,
+      message:
+        res.status === "ok"
+          ? "gws-ingest daemon reachable via VPC"
+          : res.status === "degraded"
+            ? "gws-ingest daemon degraded"
+            : "gws-ingest daemon unreachable via VPC",
       durationMs: res.latencyMs,
     };
   }
@@ -505,15 +490,23 @@ const POSTGRES_CHECK_TIMEOUT_MS = 6000;
 const POSTGRES_TIMEOUT_MESSAGE = `Postgres did not answer within ${POSTGRES_CHECK_TIMEOUT_MS}ms through Hyperdrive`;
 
 /**
- * Reject if `work` has not settled in time. The losing promise is left to
- * settle on its own — a health probe must bound the REQUEST, and cannot
- * cancel an in-flight socket.
+ * Reject if `work` has not settled in time. Attaches a no-op `.catch` to `work`
+ * so a late rejection after timeout never triggers an unhandled rejection, and
+ * clears the timer when `work` wins.
  */
-function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(POSTGRES_TIMEOUT_MESSAGE)), ms)),
-  ]);
+async function withDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(POSTGRES_TIMEOUT_MESSAGE)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export const healthRouter = new OpenAPIHono<{ Bindings: Env }>();

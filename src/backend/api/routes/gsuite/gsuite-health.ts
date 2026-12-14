@@ -103,6 +103,7 @@ async function checkGoogleOAuth(
 }
 
 const POSTGRES_HYPERDRIVE_TIMEOUT_MS = 6000;
+const POSTGRES_STATEMENT_TIMEOUT_MS = 5500;
 const GWS_INGEST_TIMEOUT_MS = 3500;
 
 export type GwsIngestCounts = {
@@ -112,8 +113,29 @@ export type GwsIngestCounts = {
   ingest_jobs: number;
 };
 
-/** Race a promise against a strict timeout so an unreachable home tunnel cannot hang the Worker. */
+const DaemonHealthSchema = z.object({
+  status: z.string().optional(),
+  checks: z.record(z.string(), z.unknown()).optional(),
+  error: z.unknown().optional(),
+});
+
+function normalizeErrorValue(err: unknown): string | undefined {
+  if (err === undefined || err === null) return undefined;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+/**
+ * Race a promise against a strict timeout so an unreachable home tunnel cannot hang the Worker.
+ * Attaches a no-op `.catch` to `work` so a late rejection after timeout never triggers an
+ * unhandled rejection.
+ */
 async function withProbeTimeout<T>(ms: number, label: string, work: Promise<T>): Promise<T> {
+  work.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -169,7 +191,8 @@ export async function checkPostgresHyperdrive(env: Env): Promise<{
       "postgres_hyperdrive",
       withPg(env, async (_db, sql) => {
         const [meta] = await sql<{ db: string; vector: string | null }[]>`
-          select current_database() as db,
+          select set_config('statement_timeout', ${String(POSTGRES_STATEMENT_TIMEOUT_MS)}, false),
+                 current_database() as db,
                  (select extversion from pg_extension where extname = 'vector') as vector
         `;
         const [counts] = await sql<GwsIngestCounts[]>`
@@ -238,46 +261,78 @@ export async function checkGwsIngestDaemon(env: Env): Promise<{
     };
   }
 
+  const deadlineMs = start + GWS_INGEST_TIMEOUT_MS;
+  const remainingMs = () => deadlineMs - Date.now();
+
   try {
-    const signal = AbortSignal.timeout(GWS_INGEST_TIMEOUT_MS);
+    const firstBudget = remainingMs();
+    if (firstBudget <= 0) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        error: `gws_ingest_daemon timed out after ${GWS_INGEST_TIMEOUT_MS}ms`,
+      };
+    }
+
     let res = await withProbeTimeout(
-      GWS_INGEST_TIMEOUT_MS,
+      firstBudget,
       "gws_ingest_daemon",
       binding.fetch("http://192.168.1.234:8765/api/health", {
         method: "GET",
         headers: { accept: "application/json" },
-        signal,
+        signal: AbortSignal.timeout(firstBudget),
       }),
     );
 
     if (res.status === 404) {
+      const fallbackBudget = remainingMs();
+      if (fallbackBudget <= 0) {
+        return {
+          status: "fail",
+          latencyMs: Date.now() - start,
+          httpStatus: 404,
+          error: `gws_ingest_daemon timed out after ${GWS_INGEST_TIMEOUT_MS}ms before /health fallback`,
+        };
+      }
       res = await withProbeTimeout(
-        GWS_INGEST_TIMEOUT_MS,
+        fallbackBudget,
         "gws_ingest_daemon",
         binding.fetch("http://192.168.1.234:8765/health", {
           method: "GET",
           headers: { accept: "application/json" },
-          signal: AbortSignal.timeout(GWS_INGEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(fallbackBudget),
         }),
       );
     }
 
-    let body: { status?: string; checks?: Record<string, unknown>; error?: string } | null = null;
+    let rawJson: unknown = null;
+    let jsonValid = true;
     try {
-      body = (await res.json()) as { status?: string; checks?: Record<string, unknown>; error?: string };
+      rawJson = await res.json();
     } catch {
-      body = null;
+      jsonValid = false;
     }
 
-    const daemonStatus = body?.status;
+    const parsed = jsonValid ? DaemonHealthSchema.safeParse(rawJson) : null;
+    if (!jsonValid || !parsed?.success) {
+      return {
+        status: "fail",
+        latencyMs: Date.now() - start,
+        httpStatus: res.status,
+        error: `gws-ingest returned invalid health payload (HTTP ${res.status})`,
+      };
+    }
+
+    const daemonStatus = parsed.data.status;
+    const normalizedError = normalizeErrorValue(parsed.data.error);
     const isOk = res.ok && (daemonStatus === "ok" || daemonStatus === undefined);
     if (!isOk) {
       return {
         status: "fail",
         latencyMs: Date.now() - start,
         httpStatus: res.status,
-        checks: body?.checks,
-        error: body?.error ?? `gws-ingest returned HTTP ${res.status} (${daemonStatus ?? "unhealthy"})`,
+        checks: parsed.data.checks,
+        error: normalizedError ?? `gws-ingest returned HTTP ${res.status} (${daemonStatus ?? "unhealthy"})`,
       };
     }
 
@@ -285,7 +340,7 @@ export async function checkGwsIngestDaemon(env: Env): Promise<{
       status: "ok",
       latencyMs: Date.now() - start,
       httpStatus: res.status,
-      checks: body?.checks,
+      checks: parsed.data.checks,
     };
   } catch (e) {
     return {
