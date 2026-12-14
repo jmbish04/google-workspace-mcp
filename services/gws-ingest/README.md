@@ -27,7 +27,9 @@ Missing or invalid tokens return `401 Unauthorized`.
   - For folder listings (`/drive/folders/list`, `/drive/folders/{folder_id}/files`), each account verifies folder visibility with `get_file_metadata` (a 404 for invisible folders) and then runs `drive_folder_tree`. Because Drive's `files.list` returns an empty `200` for folders the caller cannot list children of, an empty result on any account except the last falls back to the next account; only the last account's empty listing is treated as authoritative.
   - For file pulls and Doc ASTs (`/drive/files/pull`, `/drive/files/{file_id}/content`, `/drive/docs/{doc_id}/ast`), the first account that can read the file wins.
   - A `413` (`PayloadTooLargeError`, > 15 MB) never retries subsequent accounts because the file size is identical across accounts.
-- **Empty `GWS_ACCOUNTS`:** Falls back to the Worker's default identity without `as_user`.
+- **Empty `GWS_ACCOUNTS`:**
+  - For direct `/drive/*` HTTP routes (`WorkerClient`), empty `GWS_ACCOUNTS` falls back to the Worker's default identity without `as_user`.
+  - For the background poller (`main.poll_all()`), `GWS_ACCOUNTS` is iterated directly — when `GWS_ACCOUNTS` is empty, `poll_all()` performs 0 polls (configure at least one account in `GWS_ACCOUNTS` to enable background Gmail/Drive rule polling).
 
 ## Endpoints
 
@@ -49,7 +51,7 @@ All `/drive/*` endpoints accept either a bare Drive/Docs ID (`[A-Za-z0-9_-]{25,8
 
 #### `POST /drive/folders/list`
 
-Recursively lists files under a Drive folder (`max_depth` `1..5`, default `5`; `max_nodes` `1..10000`, default `2000`).
+Recursively lists files under a Drive folder (`max_depth` `1..5`, default `5`; `max_nodes` `1..5000`, default `2000`).
 
 ```bash
 curl -sS -X POST http://192.168.1.234:8765/drive/folders/list \

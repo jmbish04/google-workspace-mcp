@@ -41,9 +41,11 @@ def drain(conn, s: Settings, w: WorkerClient, max_rounds: int = 1000) -> dict[st
 
 
 def poll_all(s: Settings, w: WorkerClient) -> list[dict]:
+    if not s.accounts:
+        return []
     conn = store.connect(s.pg_dsn)
     try:
-        return [{"account": a, **poll_account(conn, s, w, a)} for a in s.accounts]
+        return [{"account": a, **poll_account(conn, s, w, a, is_primary=(i == 0))} for i, a in enumerate(s.accounts)]
     finally:
         conn.close()
 

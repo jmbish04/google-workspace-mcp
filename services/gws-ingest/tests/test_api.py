@@ -160,6 +160,18 @@ def test_folders_list_enforces_max_depth_le_5():
     assert r.status_code == 422
 
 
+def test_folders_list_enforces_max_nodes_le_5000():
+    s = _settings()
+    app = api.build_app(s, worker_factory=lambda st: _make_worker_client(st, lambda req: _mcp_ok({})))
+    client = TestClient(app)
+
+    r_post = client.post("/drive/folders/list", json={"folder": FOLDER_ID, "max_nodes": 5001}, headers=_auth_headers())
+    assert r_post.status_code == 422
+
+    r_get = client.get(f"/drive/folders/{FOLDER_ID}/files?max_nodes=5001", headers=_auth_headers())
+    assert r_get.status_code == 422
+
+
 # ---- 2. Personal-account fallback when Workspace returns empty / 404 ----------------------
 
 
@@ -345,3 +357,52 @@ def test_health_flips_to_503_when_drive_gateway_fails(monkeypatch: pytest.Monkey
     r_html = client.get("/health", headers={"Accept": "text/html"})
     assert r_html.status_code == 503
     assert "FAIL" in r_html.text
+
+
+def test_health_accept_q_values_and_vary_header(monkeypatch: pytest.MonkeyPatch):
+    _patch_health_deps(monkeypatch, worker_ok=True)
+    s = _settings(("personal@gmail.com",))
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return _mcp_ok({"id": "root"})
+
+    app = api.build_app(s, worker_factory=lambda st: _make_worker_client(st, handler))
+    client = TestClient(app)
+
+    r_q0 = client.get("/health", headers={"Accept": "text/html;q=0, application/json;q=1"})
+    assert r_q0.status_code == 200
+    assert "application/json" in r_q0.headers["content-type"]
+    assert r_q0.headers.get("vary") == "Accept"
+
+    r_q_html = client.get("/health", headers={"Accept": "text/html;q=0.9, application/json;q=0.8"})
+    assert r_q_html.status_code == 200
+    assert "text/html" in r_q_html.headers["content-type"]
+    assert r_q_html.headers.get("vary") == "Accept"
+
+
+def test_pull_file_pre_decode_size_and_invalid_base64():
+    s = _settings(("personal@gmail.com",))
+    download_called = False
+
+    def oversize_meta_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal download_called
+        name, _ = _parse_mcp_call(req)
+        if name == "get_file_metadata":
+            return _mcp_ok({"id": BIN_ID, "name": "huge.bin", "mimeType": "application/octet-stream", "size": MAX_DRIVE_BYTES + 1})
+        download_called = True
+        return _mcp_ok({})
+
+    app1 = api.build_app(s, worker_factory=lambda st: _make_worker_client(st, oversize_meta_handler))
+    r_413 = TestClient(app1).post("/drive/files/pull", json={"file": BIN_ID}, headers=_auth_headers())
+    assert r_413.status_code == 413
+    assert not download_called
+
+    def bad_b64_handler(req: httpx.Request) -> httpx.Response:
+        name, _ = _parse_mcp_call(req)
+        if name == "get_file_metadata":
+            return _mcp_ok({"id": BIN_ID, "name": "bad.bin", "mimeType": "application/octet-stream", "size": 12})
+        return _mcp_ok({"name": "bad.bin", "mimeType": "application/octet-stream", "contentBase64": "not!valid!base64!!!"})
+
+    app2 = api.build_app(s, worker_factory=lambda st: _make_worker_client(st, bad_b64_handler))
+    r_502 = TestClient(app2).post("/drive/files/pull", json={"file": BIN_ID}, headers=_auth_headers())
+    assert r_502.status_code == 502

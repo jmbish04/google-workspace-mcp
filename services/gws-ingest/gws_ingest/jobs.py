@@ -10,7 +10,7 @@ from . import store
 from .chunking import chunk_text
 from .config import Settings
 from .guardian import embed, vec_literal
-from .worker_client import PayloadTooLargeError, WorkerClient
+from .worker_client import MAX_FOLDER_DEPTH, PayloadTooLargeError, WorkerClient
 
 log = logging.getLogger("gws_ingest.jobs")
 
@@ -117,7 +117,7 @@ def drive_pull(conn: psycopg.Connection, s: Settings, job: dict[str, Any], worke
     issue_id = job.get("maestro_issue_id")
     project_key = job.get("maestro_project_key") or "google-workspace-mcp"
     if job.get("folder_id"):
-        listing = w.list_folder_files(job["folder_id"], account=account)
+        listing = w.list_folder_files(job["folder_id"], account=account, max_depth=MAX_FOLDER_DEPTH)
         resolved_acc = listing.get("account") or account
         for entry in listing.get("files", []):
             if entry.get("isFolder"):
@@ -139,7 +139,7 @@ def drive_pull(conn: psycopg.Connection, s: Settings, job: dict[str, Any], worke
         conn.execute("update gws.ingest_jobs set drive_file_id=%s where id=%s", (pk, job["id"]))
 
 
-def index_drive_file(conn: psycopg.Connection, s: Settings, job: dict[str, Any], **_: Any) -> None:
+def index_drive_file(conn: psycopg.Connection, s: Settings, job: dict[str, Any], **_: Any) -> dict[str, Any] | None:
     """Chunk and embed extracted text for a stored gws.drive_files row, then mark indexed=true."""
     r = conn.execute(
         "select df.id, fc.id as content_id, fc.extracted_text "
@@ -147,10 +147,12 @@ def index_drive_file(conn: psycopg.Connection, s: Settings, job: dict[str, Any],
         (job["drive_file_id"],),
     ).fetchone()
     if not r:
-        return
-    if r["extracted_text"]:
-        _embed_content_if_needed(conn, s, r["content_id"], r["extracted_text"])
+        return None
+    if not r["extracted_text"]:
+        return {"status": "stored_without_text", "indexed": False}
+    _embed_content_if_needed(conn, s, r["content_id"], r["extracted_text"])
     conn.execute("update gws.drive_files set indexed=true where id=%s", (job["drive_file_id"],))
+    return {"status": "indexed", "indexed": True}
 
 
 HANDLERS: dict[str, Callable[..., None]] = {

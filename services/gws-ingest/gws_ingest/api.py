@@ -38,7 +38,7 @@ class DriveFolderListIn(BaseModel):
     folder: str
     account: str | None = None
     max_depth: int = Field(5, ge=1, le=5)
-    max_nodes: int = Field(2000, ge=1, le=10000)
+    max_nodes: int = Field(2000, ge=1, le=5000)
     include_folders: bool = False
     mime_types: list[str] | None = None
 
@@ -50,13 +50,42 @@ class DriveFilePullIn(BaseModel):
     include_doc_ast: bool = False
 
 
+def _parse_accept_q(part: str) -> tuple[str, float]:
+    segments = [p.strip().lower() for p in part.split(";")]
+    media = segments[0]
+    q = 1.0
+    for seg in segments[1:]:
+        if seg.startswith("q="):
+            try:
+                q = max(0.0, min(1.0, float(seg[2:])))
+            except ValueError:
+                q = 0.0
+    return media, q
+
+
 def _wants_html(accept: str) -> bool:
-    low = accept.lower()
-    if "text/html" not in low:
+    if not accept:
         return False
-    if "application/json" not in low:
+    q_html: float | None = None
+    q_json: float | None = None
+    first_html = first_json = len(accept) + 1
+    idx = 0
+    for raw_part in accept.split(","):
+        media, q = _parse_accept_q(raw_part)
+        if media == "text/html" and q_html is None:
+            q_html = q
+            first_html = idx
+        elif media == "application/json" and q_json is None:
+            q_json = q
+            first_json = idx
+        idx += 1
+    if q_html is None or q_html <= 0.0:
+        return False
+    if q_json is None or q_json <= 0.0:
         return True
-    return low.index("text/html") < low.index("application/json")
+    if q_html != q_json:
+        return q_html > q_json
+    return first_html < first_json
 
 
 def _render_health_html(ok: bool, checks: dict[str, dict[str, Any]]) -> str:
@@ -221,8 +250,8 @@ def build_app(s: Settings, worker_factory: Callable[[Settings], WorkerClient] | 
         ok, checks = _run_health_checks(s, _worker())
         code = 200 if ok else 503
         if _wants_html(accept):
-            return HTMLResponse(_render_health_html(ok, checks), status_code=code)
-        return JSONResponse({"status": "ok" if ok else "fail", "checks": checks}, status_code=code)
+            return HTMLResponse(_render_health_html(ok, checks), status_code=code, headers={"Vary": "Accept"})
+        return JSONResponse({"status": "ok" if ok else "fail", "checks": checks}, status_code=code, headers={"Vary": "Accept"})
 
     @app.post("/drive/folders/list", dependencies=[Depends(auth)])
     def drive_folders_list(body: DriveFolderListIn) -> dict[str, Any]:
@@ -240,7 +269,7 @@ def build_app(s: Settings, worker_factory: Callable[[Settings], WorkerClient] | 
         folder_id: str,
         account: str | None = None,
         max_depth: int = Query(5, ge=1, le=5),
-        max_nodes: int = Query(2000, ge=1, le=10000),
+        max_nodes: int = Query(2000, ge=1, le=5000),
         include_folders: bool = False,
         mime_types: list[str] | None = Query(None),
     ) -> dict[str, Any]:
