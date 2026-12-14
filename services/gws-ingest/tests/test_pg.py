@@ -292,8 +292,10 @@ def test_the_main_loop_claim_never_takes_drive_jobs_it_has_no_handler_for(conn):
     store.enqueue_drive_file(conn, f)
     ours = conn.execute("select id from gws.ingest_jobs where account=%s or drive_file_id=%s", (EMAIL, f)).fetchall()
     assert len(ours) == 2
-    for _ in range(50):  # drain everything the loop would take; other tests' rows are released below
-        if not store.claim(conn, "svc-test-loop", limit=100, kinds=tuple(jobs.HANDLERS.keys())):
+    assert "drive_pull" in jobs.HANDLERS and "index_drive_file" in jobs.HANDLERS
+    mail_only = ("embed_message", "extract_attachment", "embed_content")
+    for _ in range(50):  # drain only mail kinds; drive rows must remain untouched
+        if not store.claim(conn, "svc-test-loop", limit=100, kinds=mail_only):
             break
     r = conn.execute("select count(*) filter (where status='queued') q, count(*) n from gws.ingest_jobs where id = any(%s)",
                      ([o["id"] for o in ours],)).fetchone()
