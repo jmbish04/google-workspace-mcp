@@ -49,6 +49,18 @@ export function shortDate(value: Date | number | string | null | undefined): str
   });
 }
 
+/** Grouped integer count via Intl.NumberFormat, e.g. 12,345 (or "—" when absent). */
+export function formatCount(n: number | null | undefined): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  return new Intl.NumberFormat("en-US").format(n);
+}
+
+/** Formatted millisecond latency via Intl.NumberFormat, e.g. "1,240 ms". */
+export function formatLatency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return "—";
+  return `${new Intl.NumberFormat("en-US").format(Math.round(ms))} ms`;
+}
+
 /** Compact number, e.g. 1.2k, 3.4M. */
 export function compactNumber(n: number): string {
   return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);

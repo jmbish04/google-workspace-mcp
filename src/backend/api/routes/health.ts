@@ -15,6 +15,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { desc, eq, sql } from "drizzle-orm";
 
 import { healthRuns, healthResults } from "@db/schemas";
+import { checkGwsIngestDaemon } from "@/backend/api/routes/gsuite/gsuite-health";
 import { getDb } from "@/db";
 
 // ---------------------------------------------------------------------------
@@ -103,6 +104,7 @@ class HealthCoordinator {
       this.isolate("ai", "workers_ai_binding", () => this.checkWorkersAI()),
       this.isolate("database", "draft_studio_tables", () => this.checkDraftStudio()),
       this.isolate("database", "postgres_hyperdrive", () => this.checkPostgres()),
+      this.isolate("binding", "gws_ingest_daemon", () => this.checkGwsIngest()),
       ...AGENT_BINDINGS.map((d) => this.isolate("agents", d.name, () => this.pingAgent(d))),
     ]);
 
@@ -269,14 +271,32 @@ class HealthCoordinator {
       // Measured 2026-10-03: without this bound, an unreachable origin left
       // postgres.js waiting and POST /api/health/run returned 500 for every
       // check, not just this one — the instrument took down the panel.
-      const row = await withDeadline(
+      const data = await withDeadline(
         POSTGRES_CHECK_TIMEOUT_MS,
         withPg(this.env, async (_db, sql) => {
           const r = await sql`select current_database() as db,
                                      (select extversion from pg_extension where extname = 'vector') as vector`;
-          return r[0] as { db: string; vector: string | null };
+          let counts: Record<string, number> | undefined;
+          try {
+            const [c] = await sql<{
+              drive_files: number;
+              file_contents: number;
+              gmail_messages: number;
+              ingest_jobs: number;
+            }[]>`
+              select (select count(*)::int from gws.drive_files) as drive_files,
+                     (select count(*)::int from gws.file_contents) as file_contents,
+                     (select count(*)::int from gws.gmail_messages) as gmail_messages,
+                     (select count(*)::int from gws.ingest_jobs) as ingest_jobs
+            `;
+            counts = c;
+          } catch {
+            // gws schema may not be migrated in every environment
+          }
+          return { row: r[0] as { db: string; vector: string | null }, counts };
         }),
       );
+      const { row, counts } = data;
       if (!row?.db) {
         return { ...base, status: "fail", message: "Postgres answered but returned no row", durationMs: Date.now() - start };
       }
@@ -285,6 +305,7 @@ class HealthCoordinator {
           ...base,
           status: "warn",
           message: `Connected to ${row.db}, but pgvector is NOT installed — RAG writes will fail`,
+          details: counts ? { database: row.db, counts } : { database: row.db },
           durationMs: Date.now() - start,
         };
       }
@@ -292,7 +313,9 @@ class HealthCoordinator {
         ...base,
         status: "ok",
         message: `Connected to ${row.db} via Hyperdrive; pgvector ${row.vector}`,
-        details: { database: row.db, pgvector: row.vector },
+        details: counts
+          ? { database: row.db, pgvector: row.vector, counts }
+          : { database: row.db, pgvector: row.vector },
         durationMs: Date.now() - start,
       };
     } catch (error) {
@@ -304,6 +327,18 @@ class HealthCoordinator {
         durationMs: Date.now() - start,
       };
     }
+  }
+
+  private async checkGwsIngest(): Promise<CheckResult> {
+    const res = await checkGwsIngestDaemon(this.env);
+    return {
+      category: "binding",
+      name: "gws_ingest_daemon",
+      status: res.status === "ok" ? "ok" : res.status === "degraded" ? "warn" : "fail",
+      message: res.error ?? (res.status === "ok" ? "gws-ingest daemon healthy via GWS_INGEST VPC" : "gws-ingest daemon unhealthy"),
+      details: res.checks ? { httpStatus: res.httpStatus, checks: res.checks } : undefined,
+      durationMs: res.latencyMs,
+    };
   }
 
   private async checkWorkersAI(): Promise<CheckResult> {
