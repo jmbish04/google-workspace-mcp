@@ -1,4 +1,3 @@
-import { HomeIcon } from "lucide-react";
 import * as React from "react";
 
 import { MainNav } from "@/components/MainNav";
@@ -19,10 +18,10 @@ export function Header() {
             href="/"
             className={cn(
               buttonVariants({ variant: "ghost", size: "icon" }),
-              "hidden size-8 lg:flex",
+              "flex size-8",
             )}
           >
-            <HomeIcon className="size-5" />
+            <img src="/logo.svg" alt="" className="size-6" />
             <span className="sr-only">Home</span>
           </a>
 

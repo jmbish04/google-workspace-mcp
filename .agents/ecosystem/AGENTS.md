@@ -185,9 +185,10 @@ unprofessional, and it costs one command.
 
 Three parts, none of them optional:
 
-1. **It is an MVP launch requirement.** The icon ships in the same change that
-   makes the app runnable. Not a follow-up, not a TODO, not "once the design
-   settles".
+1. **It is the first step.** Before the first page, route or component of a new app:
+   choose the mark, make it, link it, show the logo in the header. Not a follow-up,
+   not a TODO, not "once the design settles". Justin, 2026-12-15: "first thing it
+   does is make sure that there's a logo and a favicon set on the app".
 2. **Retrofit on sight.** Working in an app that has no icon or no favicon? Make
    one now, in that session, whatever else you were sent in for. The one
    exception is an app that already has real branding: use that, never a second
@@ -203,6 +204,15 @@ placeholder, and never another project's `public/` copied in. The mark says what
 the app *does*: a budget guardian gets a shield, a job scout binoculars. Two
 letters on a square identify nothing and look the same across the fleet.
 
+**This is checked, not only asked for.** `node scripts/make-favicon.mjs --check` exits 1
+and names the fault: no icon, the framework's own icon, an icon made for another app,
+initials, an icon link that points at localhost, a logo that no page shows. 3 places ask it:
+
+- The app template's `build`. A new app does not build or deploy until it has its own mark.
+- `claude/hooks/ui_review_gate.py`. It refuses every UI edit in an app with a fault, except
+  the edits that put the icon in place.
+- `pull-agents`, in every frontend repo. It warns on the pull request.
+
 ## Making one
 
 **A web app or a Worker:** `node scripts/make-favicon.mjs --search "<words that
@@ -211,10 +221,10 @@ describe it>"`, then `--icon <lucide-name>`. It writes the whole set —
 `apple-touch-icon.png`, `logo.svg`, `og.png` — and derives the tile colour from
 the app's name, so two apps that both picked `database` still look different.
 Where each file must be wired, and how to verify it against the deployed URL:
-"Every Worker ships an icon" in `~/AGENTS-cloudflare-workers.md`. The canonical
-copy of the script is `site/scripts/make-favicon.mjs` in colby-ecosystem. It
-imports node builtins only, so copy it into a repo that lacks it rather than
-writing a second one.
+"Every Worker ships an icon" in `~/AGENTS-cloudflare-workers.md`. The
+script is `templates/scripts/make-favicon.mjs` in colby-ecosystem, and the sync puts
+it in every frontend repo. A repo that lacks it: copy that file, never write a second
+one.
 
 **When no stock pictogram fits, draw one.** If your own tools generate images,
 use them, then feed the result in with `--icon-file art/mark.svg`. `--icon-file`
@@ -288,6 +298,7 @@ and the rest follow the stack the way the chapters do:
 | `scripts/check-d1-not-inherited.mjs` | Worker repos | refuses a D1 `database_id` that belongs to another project — see below |
 | `scripts/reui.mjs` | frontend repos | pins the `@reui` registry so Pro blocks stop 401-ing |
 | `scripts/ui-guard.mjs` | frontend repos | fails the build on the frontend standard's checkable rules — see `AGENTS-frontend.md` |
+| `scripts/make-favicon.mjs` | frontend repos | makes the app's own icon and logo; `--check` refuses an app with none |
 
 **`scripts/gh.mjs` exists so you do not write another one.** Agents reach for a
 homegrown `gh.mjs` in every repo, re-solve GitHub auth badly, and lose an hour to a

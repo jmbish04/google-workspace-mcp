@@ -145,6 +145,171 @@ ELEMENT" below. The default swap destroys an iframe, a WebGL canvas or live medi
 
 ---
 
+# Build a screen in this order — plan, find, install, fit the data, show it
+
+Justin has repeated every rule in this chapter. Measured 2026-12-14 with
+`scripts/repeated-feedback --days 30`: he raised hand-rolled UI in 19 of 93
+sessions (20%). Two hooks in `claude/hooks/ui_review_gate.py` enforce part of it on
+Claude Code. Other agents follow it from here.
+
+## 1. Plan before code
+
+**The app has its own icon and logo first.** `node scripts/make-favicon.mjs --check`. If it
+names a fault, fix that before this screen ("Every app ships its own icon" in `~/AGENTS.md`).
+
+Write 4 lines first, in the reply or the issue:
+
+1. Who reads this page, and the one decision it helps them make.
+2. The fields, and for each one: unique or repeated, long or short, number or text.
+3. The journey: where the reader comes from, what they do here, where they go next.
+4. The empty, loading and error states.
+
+**A new page, or a page with more than 2 regions, also gets a drawing first, in Stitch.**
+The UX researcher writes the user stories and checks past corrections (`reui` lessons in
+Colby Maestro, and `scripts/repeated-feedback`). Then the frontend designer does this
+(Justin, 2026-12-14):
+
+1. Tell Stitch what to draw, and link the Stitch project to the Maestro project. Use
+   core-guardian's `stitch_enqueue` (`generate_screen_from_text`), then
+   `POST /api/projects/{key}/ux-workshop/stitch-projects/link`. Draw desktop, tablet and
+   mobile as 3 screens, not 1 screen at 3 widths.
+2. Look at the result. Compare it with the plan, and correct it in Stitch (`edit_screens`)
+   until you would show it as your own work. Justin does not review a first draft.
+3. Make 2 or 3 variants that differ in layout:
+   `POST .../stitch-projects/{id}/screens/{screenId}/variants`.
+4. Give Justin the link that opens the project: `https://stitch.google.com/projects/{id}`
+   (`stitch_url` in every Maestro answer). Say in 1 line each what the variants change.
+   Never send him a file, a screenshot or a path in place of that link.
+5. Record his pick with `.../screens/{screenId}/pick`, so `/design` shows it.
+
+Stitch is a sketch on a napkin: take the flow from it, never its HTML, colours or
+components. A small change to an existing page skips the drawing, never the plan.
+
+## 2. Find a screen that already solves this journey
+
+Search by journey ("triage a queue", "compare plans"), not by component. Start with
+whole screens, and stop at the first real match:
+
+| Order | Library | Use it for | How |
+|---|---|---|---|
+| 1 | **devl** | whole screens and app flows. Free, and built on Base UI like ours | `suggest_for`, then `get_item` |
+| 2 | **Shoogle** | everything else: it searches all community shadcn registries | `search_registry_items` |
+| 3 | **beste** | a different layout idea. Pro licence held | `search_blocks`, `get_block_source` |
+| 4 | **ReUI** | always, for what you install | `compose_page`, `search` with `surface: "frame"` |
+
+**1 to 3 are references. ReUI is what ships.** Study the layout and the interaction,
+then rebuild it from ReUI blocks with our tokens. A paid block you cannot install is
+still worth a look: study its preview and build the idea in ReUI. Never mix in a
+second library's colours, radius or fonts. **Start from 1 whole screen and swap parts into
+it.** Assembling a page from 4 half-blocks is the last choice, for when nothing matched.
+Name the screen you started from in the PR.
+
+## 3. MCP servers: remote HTTPS only
+
+| Server | URL |
+|---|---|
+| `reui` | `https://mcp.reui.io` (Pro licence in the `Authorization` header) |
+| `devl` | `https://devl.dev/mcp` |
+| `shoogle` | `https://mcp.shoogle.dev/mcp` |
+| `beste-ui` | `https://beste.dev/api/mcp` (licence in the user-level config, never in a repo) |
+
+Add them with the `http` transport. Never run a UI library's MCP through `npx`,
+`node`, `mcp-remote` or a local port. Never add `reui` or `beste-ui` again at project
+level: that entry has no licence, hides the licensed one, and Pro blocks vanish.
+
+## 4. The data grid
+
+**Install a Pro block that already has what was asked for.** Grouping, advanced
+filters, sorting, pinning and column display all ship in the ReUI Data Grid blocks. If
+you are writing a filter popover or a group header yourself, stop and install.
+
+- **Groups collapse and expand**, show a count, and a long group scrolls inside itself.
+- **The grid fills the width of the page**, on a phone and on a 2,560 px screen. No
+  `max-w-*`, no `mx-auto`, no fixed pixel width on the page or the grid.
+- **Columns use all of that width.** The column that names the row (the title) takes
+  the free space and wraps or shows at least 40 characters. Short fields take only what
+  they need. Columns squeezed on the left beside an empty right half is a bug.
+- **A column with the same value in every row ships hidden**, in the column display
+  menu. Owner is the usual one: Justin is the only user. Keep the column, hide it.
+- Text and its header align left. Numbers and their header align right. Nothing is
+  centred except an icon-only column.
+
+## 5. Page layout
+
+- The page is the surface. Do not put a whole page inside a card, and do not centre a
+  tool page. Only long reading text gets a maximum width.
+- Titles, descriptions and form fields start at the left. Page actions sit at the right
+  end of the header row. A button is never centred in a header.
+- Use the extra room on a wide screen: more columns, a detail pane, a second chart.
+
+### Every page is 3 files: desktop, tablet, mobile
+
+**Strict, unless Justin says otherwise for that page** (2026-12-14). 9 pages are 27 layout
+files: `<Name>.desktop.tsx`, `<Name>.tablet.tsx`, `<Name>.mobile.tsx`. A desktop page with
+breakpoints or an `isMobile` flag does not count. Data hooks and small parts are shared;
+the layout is not.
+
+| File | Built for |
+|---|---|
+| desktop | a laptop to a 32.5-inch monitor: 1,280 to 3,840 px. Dense, several regions at once |
+| tablet | mostly the **Tesla browser**, which is slow and crashes. Little JavaScript, 1 large image at a time, short lists, no animation, big buttons. Wide and upright |
+| mobile | a thumb. 1 task per screen, upright and on its side |
+
+Each file also responds inside its own class. **The URL is the same on every device**: the
+server picks the file from the user agent, and the other 2 send nothing. Copy
+`src/shared/device.ts`, `middleware.ts` and `DeviceSurface.astro` from
+`jmbish04/core-template-cf-reui`; its `pages/design/index.astro` is the worked example.
+Splitting an existing page happens when you change that page, not as 1 large rewrite.
+
+## 6. Numbers and stat cards
+
+- **Compact by default: `29.2B`, `1.4M`, `$3.2K`.** The exact value goes in a tooltip.
+  `Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 })`.
+  When the exact number is the point, it has commas.
+- **A stat card shows a number that can be good or bad, with a comparison**: the change
+  against last period, a target, or a trend line. No comparison means it is not a stat.
+- A page does not need a stat row. Leave it out when the plan has no question that 3 to
+  5 numbers answer.
+- **Live values use [`liveline`](https://benji.org/liveline)**: a canvas line chart
+  that takes `{ time, value }` points, fed from a Durable Object over a WebSocket. Give
+  its parent a height. For data that does not change while you watch, use ReUI charts.
+
+## 7. Show it with Agentation. The notes come to you
+
+**Every new page and every visible change is put in front of Justin for review, in the
+same turn.** He clicks on the page and writes. **He never copies or pastes a note**: the
+toolbar sends it to Colby Maestro, and you read it there (Justin, 2026-12-14).
+
+Set it up once per repo: `pnpm add -D agentation`, then copy from
+`jmbish04/core-template-cf-reui`: `components/ReviewToolbar.tsx`, `shared/design-proxy.ts`,
+`scripts/design-dev.ts`, `scripts/selfcheck-design-proxy.mjs`, and the line in
+`BaseLayout.astro`. The toolbar loads in dev only. The key stays on the server.
+
+1. Check the page yourself first, on all 3 clients, dark and light.
+2. Open it in the browser pane and give Justin the link.
+3. Start this in the background. It ends when he writes a note, and that wakes you:
+
+```bash
+K=$(tokens show WORKER_API_KEY --value-only); U=https://maestro.hacolby.app/api/design/PROJECT_KEY/notes
+until curl -fsS --max-time 40 -H "Authorization: Bearer $K" "$U?status=pending&wait=25" -o notes.json \
+  && grep -q '"note_id"' notes.json; do echo "no note yet"; sleep 2; done; cat notes.json
+```
+
+4. `PATCH .../notes/{note_id}` to `acknowledged`, so he sees that you have it. Fix it. Look
+   at the result. Start the wait again, in case he writes more.
+5. **Write the change log** with the notes it answers, then set each note to `resolved` with
+   what you did: `POST .../pages/{slug}/changes` with `kind`, `summary`, `pr_key`,
+   `issue_id` and `note_ids`. A note he made before is a lesson too: file it.
+
+The stop hook refuses to end a UI turn while a note is still pending.
+
+**Agentation is the only review tool. Never install Vignette**: Justin removed it on
+2026-12-14. Never run `agentation-mcp`: Maestro is the server. Tripwire is not a UI check
+either: it vets pull requests by author and file count. `scripts/ui-guard.mjs` is what
+keeps screens consistent.
+
+---
+
 # Base UI is the primitive layer. Radix is the thing being migrated off.
 
 **Decided 2026-10-04. Every new frontend uses Base UI primitives; `components.json`
@@ -448,6 +613,7 @@ that maps them onto this stack, so read that block before the upstream text.
 | `react-best-practices` | how island code is written: no request waterfalls, small bundles (import by path, `client:visible`/`client:idle` before `client:load`), no wasted re-renders | components, layout, theme — and its Next.js/RSC rules, which are translated to Astro + Worker in its overrides |
 | `mobile-design` | the phone surface's reasoning: thumb zone, 44pt / 48dp targets, loading / error-with-retry / offline on every screen; and the whole job for a native RN / Flutter / SwiftUI app | palette, type and shell on web — ReUI tokens win; and its "ask the platform first" step, which does not apply to web work |
 | `kill-ai-slop` | the machine-default look and copy: indigo→violet gradients, glows, emoji, decorative pills, "not just X — it's Y". 35 tells, a read-only scanner (`node scripts/scan.mjs <root>`), triage, then fix | ReUI components and blocks (always `--exclude=.claude/,components/ui,components/reui,components/blocks`), status `Badge`s, the dark theme and the theme's fonts — its overrides say which tells yield |
+| `trueline` | proof: a slop score from 0 to 100 of the rendered page, before and after a fix, per client | the design itself — a signal that ReUI causes is waived, never "fixed"; its output stays out of the repo |
 
 The order on any UI change: Better Design (what and why) → ReUI (which blocks) →
 `react-best-practices` (the island code) → `mobile-design` + `mobile-native` (the
@@ -518,13 +684,16 @@ session.
 1. Create it from `jmbish04/core-template-cf-reui` — stack, `components.json`,
    both registries, the theme, the shell layout, and `scripts/ui-guard.mjs` already
    wired into the build. Colby Maestro provisions the rest.
-2. Compile the design system's tokens into the project's `tokens.css` / theme
+2. **Give it its own icon and logo, before anything else.** Read what the app does, then
+   `node scripts/make-favicon.mjs --search "…"` and `--icon <lucide-name>`. The template's
+   own mark is in `public/`, so the build refuses until this is done. Never ask first.
+3. Compile the design system's tokens into the project's `tokens.css` / theme
    layer **before installing any component**. Installing first means retokening
    every file by hand afterwards.
-3. Drop the design system's `AGENTS.md` at the repo root (its "Agent instructions"
+4. Drop the design system's `AGENTS.md` at the repo root (its "Agent instructions"
    section is the template) and fill in the project-specific lines.
-4. Pick the app shell from the block catalogue; strip what the app has no use for.
-5. Wire `/docs`, `/openapi.json`, `/scalar`, `/swagger` into the nav — these are
+5. Pick the app shell from the block catalogue; strip what the app has no use for.
+6. Wire `/docs`, `/openapi.json`, `/scalar`, `/swagger` into the nav — these are
    already in "What every app ships"; the shell contract is what enforces them.
    `/docs` is a Nimbus site (`pnpm exec nimbus-docs init`, `base: "/docs"`).
 
@@ -780,7 +949,8 @@ Counts and contents drift — re-read the pages, never trust a number written he
 
 ## The per-page workflow
 
-For **each page the app needs**, in order:
+For **each page the app needs**, after "Build a screen in this order" gave you a starting
+screen, or none matched, in order:
 
 1. **Start at the page-shaped block.** A dashboard page starts at the dashboard
    blocks — they are near-complete pages in themselves, with metrics, charts and
@@ -1069,9 +1239,11 @@ page, and agents read the docs through those.
 - **Tags** (`/settings/tags`) — a real `tags` + `tag_mappings` vocabulary, never a
   comma-separated column: it cannot be indexed, coloured, or deduped
 - **Favicon + logo that depict the project** — `node scripts/make-favicon.mjs
-  --search "…"` then `--icon <lucide-name>`; never initials. Full rule in
-  `~/AGENTS-cloudflare-workers.md`
-- **A layout that works at 375px** — responsive is a requirement
+  --search "…"` then `--icon <lucide-name>`; never initials. The first step in every
+  app, and the build and a hook check it. Full rule in `~/AGENTS.md`
+- **`/design`** and `/design.md` — every page on 3 devices, with its goal, journey and
+  change log. See "Every app has a design portal" below
+- **3 layouts per page** — desktop, tablet and mobile, each its own file
 
 **Selects show labels, never ids** — use `select-field.tsx`; `<SelectValue />`
 takes no children; every select gets a placeholder.
@@ -1080,6 +1252,56 @@ Consult the **impeccable** skill before building anything visual, preloaded with
 what is already decided (shell, surface, theme, pages above). Full detail:
 the template's own `README.md` / `AGENTS.md` and
 `~/.colby-ecosystem/reference/frontends.md`.
+
+---
+
+# Every app has a design portal at `/design`
+
+**New standard, not optional** (Justin, 2026-12-14). `/design` is linked at the bottom of
+the app beside `openapi.json` and Scalar. It answers: what does each page look like on each
+device, what is it for, and how did it get here?
+
+| URL | Shows |
+|---|---|
+| `/design` | the libraries in use, and every page with its desktop, tablet and mobile screenshot side by side |
+| `/design/{page}` | goal, user journey, hookups (the API calls), mockups with the Stitch link, blocks used |
+| `/design/{page}/screenshots` | every capture, newest first |
+| `/design/{page}/changes` | the log: PR, issue, summary, and the Agentation notes each change answered |
+| `/design.md` | all of it as 1 file, for an agent. Like `llms.txt` |
+
+**The content is in Colby Maestro. The app holds only the shell.** Copy the shell from
+`jmbish04/core-template-cf-reui` (PR 11, 12): `components/design/`, `components/eldoraui/`, `pages/design/`,
+`api/routes/design.ts` and the files named in "Show it with Agentation". Never write a page
+goal or a change log into the app's repo.
+
+## What you publish, and when
+
+All under `https://maestro.hacolby.app/api/design/{project_key}`, with the usual bearer.
+
+| When | Call |
+|---|---|
+| An app gets its portal, or a library comes or goes | `PUT /libraries` with the whole list: `{"libraries": [{"name", "role", "url"}]}` |
+| A page is planned or its plan changes | `PUT /pages/{slug}`: `route_path`, `title`, `goal_md`, `journey`, `hookups`, `blocks`, `layouts`, `journey_issue_id` |
+| A page is built or changed | `POST /pages/{slug}/screenshots` (multipart `desktop`, `tablet`, `mobile`, `issue_id`, `git_sha`). Maestro puts them on Cloudflare Images. `pnpm design:shots <slug> <url> <issue>` takes and sends all 3 |
+| The PR is open | `POST /pages/{slug}/changes` with `pr_key`, `issue_id`, `note_ids`. A second post for the same PR updates that row |
+
+Never use `chrome --screenshot` on a page with the review toolbar: the toolbar keeps a stream
+open, and the command hangs. Copy `scripts/design-shots.mjs` from the template. It also saves
+the phone held sideways. **Look at all 4 pictures before you send them.**
+
+**Each page has a user journey issue in Maestro**, and `journey_issue_id` names it. A UI
+change is registered as an issue before the PR, like any other work.
+
+`missing` in the answer names what a page still lacks. Work on a page ends when its
+`missing` list is empty, or when you say which item is left and why.
+
+## An app without `/design`
+
+**Add it without asking.** When you work in an app that has a frontend and no `/design`,
+start a subagent that adds the shell in its own branch and PR and backfills every page:
+goal, journey, hookups and 3 screenshots, read from the running app. Your own task
+continues beside it. With no subagent, file a Maestro issue for the PMO, named
+"Add the /design portal to <app>". Check for an open one first.
 
 ---
 
