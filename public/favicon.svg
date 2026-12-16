@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="google-workspace-mcp" data-icon="lucide:mails">
+  <defs><linearGradient id="g165" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(165 72% 56%)"/><stop offset="1" stop-color="hsl(293 68% 40%)"/></linearGradient></defs>
+  <rect width="64" height="64" rx="20" fill="url(#g165)"/>
+  <svg x="13" y="13" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M17 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 1-1.732" />
+  <path d="m22 5.5-6.419 4.179a2 2 0 0 1-2.162 0L7 5.5" />
+  <rect x="7" y="3" width="15" height="12" rx="2" /></svg>
+</svg>

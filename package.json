@@ -13,7 +13,7 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "node scripts/make-favicon.mjs --check && astro build",
     "preview": "pnpm run build && cp .assetsignore dist/.assetsignore && npx wrangler preview",
     "start": "astro dev",
     "test": "vitest run",
