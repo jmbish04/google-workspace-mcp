@@ -31,6 +31,23 @@ pulls its own right-sized copy of these briefings"):
 Run `agents-rollout` bare first and read the list — it commits to each repo's
 default branch and sets a secret on each.
 
+## Every PR is linked to its issue in Colby Maestro, by you
+
+**Do it in the same step as `gh pr create`** (Justin, 2026-12-14). Maestro gets the webhook
+for every repo, but it cannot know which issue you worked on:
+
+```bash
+curl -fsS -X POST https://maestro.hacolby.app/api/github/pull-requests/link \
+  -H "Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)" -H 'Content-Type: application/json' \
+  -d '{"task_id": "100001234", "pr_key": "jmbish04/REPO#12"}'
+```
+
+- Name the issue in the PR body too. No issue yet means you file it first, not after.
+- A PR that changes a screen also gets a change log entry and new screenshots: see "Every
+  app has a design portal" in `~/AGENTS-frontend.md`.
+- The PMO looks for PRs with no link. It links a PR when exactly 1 issue is named, and
+  reports the others. A report that names your PR is yours to fix.
+
 ## Workflow files: measure the token, fall back to SSH — never ask Justin for a scope
 
 **Before pushing `.github/workflows/*`, measure the token's scopes.** Since

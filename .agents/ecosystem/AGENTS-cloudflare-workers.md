@@ -1425,6 +1425,11 @@ have a reason.
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 ```
 
+Write the path as it is here. `new URL("favicon.svg", Astro.site)` points at
+`http://localhost:4321` in every build that does not set `SITE`; the template shipped
+that until 2026-12-15, and the apps made from it copied it. With
+`run_worker_first: "/*"`, exclude the icon files by name, or `astro dev` answers 404.
+
 **2. MCP clients**, if the Worker serves an MCP server. The spec puts an `icons`
 array on `Implementation` — the `serverInfo` returned from `initialize`. This is
 what gives your server a real mark in Claude, Cursor, and everything else:

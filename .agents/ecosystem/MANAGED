@@ -7,4 +7,5 @@ scripts/fix-d1-migrations.mjs
 scripts/check-d1-not-inherited.mjs
 scripts/reui.mjs
 scripts/ui-guard.mjs
+scripts/make-favicon.mjs
 scripts/ai-guard.mjs

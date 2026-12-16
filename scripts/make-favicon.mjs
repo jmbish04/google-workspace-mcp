@@ -42,7 +42,7 @@
  * "Every Worker ships an icon" in ~/AGENTS-cloudflare-workers.md.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -201,7 +201,7 @@ export const PROBLEMS = {
   "no-logo": "no page shows the logo. Put /logo.svg in the header or the sidebar",
 };
 
-const ICON_DIRS = ["public", "src/frontend/public", "frontend/static", "static", "app", "src/app"];
+const ICON_DIRS = ["public", "src/frontend/public", "static", "app", "src/app"];
 const ICON_FILE = /^(favicon|icon)[\w.-]*\.(svg|ico|png)$/;
 // Astro's rocket and Vite's lightning bolt, by a path that is in no other icon.
 const STOCK = /M50\.4 78\.5a75\.1|M29\.884 6\.146l-13\.142/;
@@ -256,9 +256,7 @@ export function problems(root) {
     made = true;
     const app = appName(root);
     // layout-template is the app template's own mark. In a new color it is still the template's.
-    // A page folder in a bigger repo has a package.json that says "admin" or "client".
-    // The repository name is then the name of the app.
-    if (![app, repoName(root)].some((n) => n && norm(label) === norm(n)) || (text.includes('"lucide:layout-template"') && !/^core-template/.test(app))) found.add("inherited-icon");
+    if (norm(label) !== norm(app) || (text.includes('"lucide:layout-template"') && !/^core-template/.test(app))) found.add("inherited-icon");
   }
 
   const next = icons.some((f) => /^(src\/)?app\//.test(f)); // Next.js links these itself
@@ -266,11 +264,8 @@ export function problems(root) {
   let shown = !made; // an app with its own branding can draw its logo in a component
   const sources = [
     ...["index.html"].map((f) => join(root, f)).filter(existsSync),
-    ...["src", "app", "web", "frontend"].map((d) => join(root, d)).filter(existsSync).flatMap((d) => [...pageFiles(d)]),
+    ...["src", "app", "web"].map((d) => join(root, d)).filter(existsSync).flatMap((d) => [...pageFiles(d)]),
   ];
-  // An app with no build step writes its pages by hand in public/.
-  const hand = join(root, "public");
-  if (existsSync(hand)) sources.push(...[...pageFiles(hand)].filter((f) => statSync(f).size < 200_000));
   for (const file of sources) {
     const text = readFileSync(file, "utf8");
     if (/rel=["'{`]*(shortcut )?icon\b/.test(text)) linked = true;
@@ -362,11 +357,6 @@ function selfCheck() {
   eq(check({ "src/head.astro": "<title>x</title>", "public/favicon.ico": "x" }), "", "a browser finds /favicon.ico by itself");
   eq(check({ "src/head.astro": '<link rel="icon" href={new URL("favicon.svg", canonicalURL)} />' }), "icon-link-absolute", "the localhost link");
   eq(check({ "src/logo.tsx": "<b>Roof</b>" }), "no-logo", "the logo is in no page");
-  const bare = { "src/head.astro": null, "src/logo.tsx": null };
-  eq(check({ ...bare, "public/index.html": `${good["src/head.astro"]}${good["src/logo.tsx"]}` }), "", "a page written by hand in public/");
-  eq(check({ ...bare, "public/index.html": "<title>x</title>" }), "icon-not-linked,no-logo", "a page in public/ with no icon link");
-  eq(check({ "package.json": '{"name":"admin"}', ...origin("roof") }), "", "an icon named after the repository");
-  eq(check({ "package.json": '{"name":"admin"}', ...origin("other") }), "inherited-icon", "an icon of another repository");
 
   console.log("self-check ok");
 }
