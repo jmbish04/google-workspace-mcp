@@ -56,8 +56,10 @@ export async function readAttachment(
   opts: { messageId: string; filename?: string; partId?: string },
 ): Promise<{ filename: string; partId: string | null; mimeType: string; size: number; content: string }> {
   const raw = (await gmail.getRawMessage(opts.messageId)) as { payload?: unknown };
-  const part = pickAttachment(extractAttachmentParts(raw.payload), opts);
-  const bytes = decodeAttachment((await gmail.getAttachment(opts.messageId, part.attachmentId)).data);
+  const part = pickAttachment(extractAttachmentParts(raw.payload, { includeInlineData: true }), opts);
+  const bytes = decodeAttachment(
+    part.data ?? (await gmail.getAttachment(opts.messageId, part.attachmentId)).data,
+  );
   const content =
     extractDirectText(bytes, part.mimeType, part.filename) ??
     (await ocrAttachment(env, {

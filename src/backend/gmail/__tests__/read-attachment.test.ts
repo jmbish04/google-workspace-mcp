@@ -50,4 +50,14 @@ describe("readAttachment", () => {
     const { gmail } = gmailWith([part("1", "a.pdf", "application/pdf")]);
     await expect(readAttachment(envWith("x"), gmail, { messageId: "m", filename: "b.pdf" })).rejects.toThrow("a.pdf");
   });
+
+  it("reads a small file that Gmail put in the message itself, without a fetch", async () => {
+    const { gmail, getAttachment } = gmailWith([
+      { partId: "0", filename: "", mimeType: "text/plain", body: { data: btoa("message body"), size: 12 } },
+      { partId: "1", filename: "small.csv", mimeType: "text/csv", body: { data: btoa("sku,qty"), size: 7 } },
+    ]);
+    const out = await readAttachment(envWith("x"), gmail, { messageId: "m" });
+    expect(out).toMatchObject({ filename: "small.csv", content: "sku,qty" });
+    expect(getAttachment).not.toHaveBeenCalled();
+  });
 });

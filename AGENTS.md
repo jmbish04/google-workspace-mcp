@@ -273,7 +273,7 @@ the client tool-catalog under ~1k tokens. Only two tools are advertised; the ful
   write), and the `doc_text` pipeline (`ocr-service.ts`, `attachment-drive.ts`). Images are
   never sent: Cloudflare runs two paid models per image. A scanned PDF returns "success"
   with only page headings, so `toMarkdown` maps that to null; `unpdf`/docling are fallbacks.
-  Each conversion is recorded in core-guardian by `guardian-ai.ts#registerGuardianUsage`
+  Each conversion is recorded in core-guardian by `guardian-ai.ts#recordGuardianUsageInBackground`
   over the `GUARDIAN_HTTP` binding (workers.dev is refused, error 1042).
 - **Doc/Sheet/PDF preview** (`docs/doc-preview.ts`): `preview_file` (+ `docs_create_from_markdown`
   by default) exports to PDF, rasterizes EACH page to a PNG in the previews R2 bucket

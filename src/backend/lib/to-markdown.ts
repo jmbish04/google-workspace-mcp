@@ -16,7 +16,7 @@
  * and a scanned PDF comes back as "success" holding only page headings.
  */
 import { truncateText } from "@/backend/gmail/attachment-text";
-import { registerGuardianUsage } from "@/backend/lib/guardian-ai";
+import { recordGuardianUsageInBackground } from "@/backend/lib/guardian-ai";
 
 /** Extension → MIME type for every document format we send to the converter. */
 const CONVERTIBLE: Record<string, string> = {
@@ -83,9 +83,8 @@ export async function toMarkdown(
   const blob = new Blob([file.bytes as unknown as BlobPart], { type });
   // ai-guard-allow direct-ai-call: document conversion runs no model and bills no neurons; core-guardian has no route for it, so usage is registered below
   const result = await env.AI.toMarkdown({ name, blob }, { conversionOptions: { pdf: { metadata: false } } });
-  // Awaited, so the record is sent before the request can end. The AI binding
-  // always runs on this Worker's own account, which is the paid one.
-  await registerGuardianUsage(env, {
+  // The AI binding always runs on this Worker's own account, which is the paid one.
+  await recordGuardianUsageInBackground(env, {
     provider: "workers-ai",
     model: "toMarkdown",
     tokensOut: result.format === "error" ? 0 : result.tokens,

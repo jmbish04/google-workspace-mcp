@@ -146,3 +146,22 @@ export async function registerGuardianUsage(env: Env, usage: GuardianUsage): Pro
     return false;
   }
 }
+
+/**
+ * {@link registerGuardianUsage} in the background, so a slow core-guardian never
+ * delays the caller. The runtime keeps the request alive until the record is sent.
+ * Outside workerd (tests) there is no `waitUntil`, so it waits instead.
+ *
+ * @param env Worker env
+ * @param usage provider, model, tokens, cost and a description
+ * @example await recordGuardianUsageInBackground(env, usage)
+ */
+export async function recordGuardianUsageInBackground(env: Env, usage: GuardianUsage): Promise<void> {
+  const sending = registerGuardianUsage(env, usage); // never rejects
+  try {
+    const { waitUntil } = await import("cloudflare:workers");
+    waitUntil(sending);
+  } catch {
+    await sending;
+  }
+}
