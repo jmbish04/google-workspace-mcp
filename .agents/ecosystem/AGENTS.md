@@ -388,7 +388,7 @@ All 11 machine-wide targets, every `AGENTS*.md` above plus `~/.claude/CLAUDE.md`
 are rendered from `generator/blocks/*.md` through `generator/generate.mjs` and
 `generator/targets.json` in colby-ecosystem. So a change to a briefing is a change
 to a **block**, and editing a rendered file fails the repo's own
-`briefings match their blocks` gate: `node generator/generate.mjs check` names the
+Woodpecker gate (`.woodpecker/ci.yaml`): `node generator/generate.mjs check` names the
 target `STALE` and CI goes red with no other failure. Measured twice —
 `decisions/2026-10-15-claude-pipeline-triage.md`, and again on 2026-11-02 in PR 128,
 that time by following `scripts/sync-agents`' premise that the home copy is the
@@ -1567,8 +1567,9 @@ the task status and worklog current while it runs.
 
 **An agent on claude-farm-1 or claude-farm-2 starts through `assign`, and only through
 `assign`.** A hook refuses a direct `claude -p`, `codex exec`, `agy -p` or `pi -p` there.
-From this Mac: `assign <agy|codex|claude|ollama> --host claude-farm-1 --cwd <dir> --issue <id>
--p "<task>"`. Leave the model and the reviewer out and core-guardian picks both. See and steer
+From this Mac: `assign <agy|codex|claude|ollama> --host auto --cwd <dir> --issue <id>
+-p "<task>"`. `auto` uses the box whose Claude account has the most usage left; `assign host claude`
+names it, so clone there first. Leave the model and the reviewer out and core-guardian picks both. See and steer
 runs with `assign sessions`, `join`, `steer` and `stop`. The rest is the `claude-farm` skill.
 
 ## The colby-maestro MCP is the Worker connector — use it, every time
@@ -1832,7 +1833,7 @@ node generator/generate.mjs check            # must say 11 targets aligned
 `apply` only ever writes `generator/out/` or the system temp directory, so the gate
 stays red until you copy the render over its target — step 2 is the one that is easy
 to miss, because step 1 prints `wrote AGENTS.md` either way. The repo's
-`briefings match their blocks` gate fails on a rendered-file edit and names the stale
+Woodpecker gate, `ci/woodpecker/pr/ci`, fails on a rendered-file edit and names the stale
 target. Two sessions have now lost a build to this, the second on 2026-11-02 (PR 128)
 by doing exactly what `scripts/sync-agents` describes. One more trap: a local checkout
 whose blocks are as stale as its rendered files reports every target aligned and
