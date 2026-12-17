@@ -5,6 +5,12 @@ vi.mock("@/backend/mcp/services/drive", () => ({
     async uploadBinary(name: string) {
       return { id: `drv-${name}`, webViewLink: null };
     }
+    async convertToGoogle(id: string) {
+      return { id: `g-${id}`, mimeType: "application/vnd.google-apps.spreadsheet" };
+    }
+    async exportFile() {
+      return { content: "a,b\n1,2" };
+    }
   },
 }));
 vi.mock("../ocr-service", () => ({ ocrAttachment: vi.fn(async () => "OCR-TEXT") }));
@@ -41,5 +47,26 @@ describe("uploadMessageAttachments doc_text routing", () => {
     expect(by["fwd.eml"]).toContain("From: boss@example.com");
     expect(by["fwd.eml"]).toContain("Approve this.");
     expect(by["a.pdf"]).toBe("OCR-TEXT");
+  });
+
+  it("uses the converter for a workbook, and Drive's export when the converter fails", async () => {
+    const gmail = { getAttachment: async () => ({ data: b64url("PK") }) } as never;
+    const payload = {
+      parts: [part("x", "b.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")],
+    };
+    const run = async (env: unknown) =>
+      (
+        await uploadMessageAttachments(env as Env, "ref", "acct", {
+          messageId: "m1",
+          payload,
+          subject: "s",
+          folderId: "f1",
+          gmail,
+        })
+      ).attachments[0];
+    const ok = await run({ AI: { toMarkdown: async () => ({ format: "markdown", data: "## First\n## Second" }) } });
+    expect(ok).toMatchObject({ doc_text: "## First\n## Second", googleDriveId: "g-drv-b.xlsx" });
+    const failed = await run({ AI: { toMarkdown: async () => ({ format: "error", error: "bad" }) } });
+    expect(failed.doc_text).toContain("| a | b |");
   });
 });

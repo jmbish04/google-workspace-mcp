@@ -267,6 +267,14 @@ the client tool-catalog under ~1k tokens. Only two tools are advertised; the ful
   `bodyFormat` `text`(default)|`html`|`rfc`, ALWAYS with `urls:[{label,href}]`;
   `gmail_get_thread` carries per-message `body`+`urls`. `cc`/`bcc` supported on all
   compose tools (drafts included).
+- **File contents → Markdown** (`backend/lib/to-markdown.ts`): PDF, Office, OpenDocument
+  and Numbers bytes go through `env.AI.toMarkdown` (free for documents, no model runs).
+  Used by `read_file_content` (Drive), `gmail_read_attachment` (one attachment, no Drive
+  write), and the `doc_text` pipeline (`ocr-service.ts`, `attachment-drive.ts`). Images are
+  never sent: Cloudflare runs two paid models per image. A scanned PDF returns "success"
+  with only page headings, so `toMarkdown` maps that to null; `unpdf`/docling are fallbacks.
+  Each conversion is recorded in core-guardian by `guardian-ai.ts#recordGuardianUsageInBackground`
+  over the `GUARDIAN_HTTP` binding (workers.dev is refused, error 1042).
 - **Doc/Sheet/PDF preview** (`docs/doc-preview.ts`): `preview_file` (+ `docs_create_from_markdown`
   by default) exports to PDF, rasterizes EACH page to a PNG in the previews R2 bucket
   (48h TTL via bucket lifecycle + hourly `purgeExpiredPreviews`, served `/api/preview/:id`),

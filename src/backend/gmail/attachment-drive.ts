@@ -6,12 +6,14 @@
  *
  * For each kept attachment: download the bytes, upload to the resolved thread
  * folder (or an explicit parent), compute a SHA-256 content hash, and extract
- * `doc_text` via the shared OCR/text pipeline (unpdf for PDFs, docling for
- * images when configured; empty string for formats we can't read on the edge).
+ * `doc_text` via the shared OCR/text pipeline (Cloudflare Markdown conversion
+ * for documents, docling for images when configured; empty string for formats
+ * we can't read on the edge).
  */
 import { DriveService } from "@/backend/mcp/services/drive";
 import type { GmailService } from "@/backend/mcp/services/gmail";
 import { OFFICE_TO_GOOGLE, exportGoogleAsMarkdown } from "@/backend/drive/office-markdown";
+import { tryToMarkdown } from "@/backend/lib/to-markdown";
 
 import { keepableAttachments, type AttachmentPart } from "./attachments";
 import { decodeAttachment, hashBytes } from "./attachment-store";
@@ -119,12 +121,14 @@ export async function uploadMessageAttachments(
     const office = OFFICE_TO_GOOGLE[part.mimeType];
     try {
       if (office) {
-        // Office file: import the uploaded copy to a Google-native file in the
-        // same folder, then export it as Markdown for doc_text.
+        // Cloudflare's converter first: it returns every sheet of a workbook,
+        // where Drive's CSV export returns only the first. The Google-native
+        // copy is still made because callers use googleDriveId.
+        docText = (await tryToMarkdown(env, { bytes, mimeType: part.mimeType, filename: part.filename })) ?? "";
         const converted = await drive.convertToGoogle(file.id, name, folderId);
         googleDriveId = converted.id;
         googleMimeType = converted.mimeType;
-        docText = await exportGoogleAsMarkdown(drive, converted.id, office.kind);
+        docText ||= await exportGoogleAsMarkdown(drive, converted.id, office.kind);
       } else {
         // csv/txt/json decoded as UTF-8 and forwarded .eml re-parsed in-worker;
         // everything else goes to OCR, which dedups by MD5 against prior bytes.

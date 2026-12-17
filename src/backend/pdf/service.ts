@@ -4,14 +4,11 @@
  * seeding built-in templates, and converting historical generation logs into
  * repeatable templates.
  */
-import { generate } from "@pdfme/generator";
 import { and, desc, eq, like, or } from "drizzle-orm";
 import type { D1Database } from "@cloudflare/workers-types";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "@/backend/db/schema";
 import { pdfGenerationLogs, pdfTemplates, type PdfGenerationLog, type PdfTemplate } from "@/backend/db/schema";
-import { pdfmePlugins } from "./plugins";
-import { BUILTIN_TEMPLATES } from "./templates/builtin";
 import type { PdfmeTemplateDefinition, RenderPdfOptions, RenderPdfResult } from "./types";
 
 /**
@@ -20,7 +17,13 @@ import type { PdfmeTemplateDefinition, RenderPdfOptions, RenderPdfResult } from 
 export async function renderPdfBuffer(options: RenderPdfOptions): Promise<RenderPdfResult> {
   const { template, inputs } = options;
 
-  // Render via @pdfme/generator
+  // Loaded on first render, not at startup: pdfme brings a font engine and a
+  // Brotli dictionary whose module code pushed this Worker past Cloudflare's
+  // 1 s startup CPU limit (error 10021).
+  const [{ generate }, { pdfmePlugins }] = await Promise.all([
+    import("@pdfme/generator"),
+    import("./plugins"),
+  ]);
   const pdfBytes = await generate({
     template: template as any,
     inputs: inputs.length > 0 ? inputs : [{}],
@@ -41,6 +44,8 @@ export async function renderPdfBuffer(options: RenderPdfOptions): Promise<Render
  * Idempotently seed or update the 7 built-in templates into D1.
  */
 export async function seedBuiltinTemplates(d1: D1Database): Promise<{ count: number; ids: string[] }> {
+  // Deferred for the same reason as in renderPdfBuffer: the templates read a pdfme schema.
+  const { BUILTIN_TEMPLATES } = await import("./templates/builtin");
   const db = drizzle(d1, { schema });
   const ids: string[] = [];
 

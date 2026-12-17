@@ -16,29 +16,45 @@ export interface AttachmentPart {
   /** Inline (embedded in the body) vs a real attachment. */
   inline: boolean;
   contentId: string | null;
+  /** base64url bytes, when Gmail put a small file in the message itself (then attachmentId is ""). */
+  data?: string;
 }
 
 function headerVal(headers: any[], name: string): string | null {
   return headers?.find((h) => h?.name?.toLowerCase() === name)?.value ?? null;
 }
 
-/** Collect every attachment part in the MIME tree. */
-export function extractAttachmentParts(payload: any): AttachmentPart[] {
+/**
+ * Collect every attachment part in the MIME tree.
+ *
+ * @param payload raw Gmail message payload
+ * @param opts.includeInlineData also return named files whose bytes Gmail put in
+ *   `body.data` instead of behind an attachmentId. Off by default: the other
+ *   callers fetch by attachmentId, which these parts do not have.
+ * @returns the attachment parts, in MIME order
+ * @example extractAttachmentParts(payload, { includeInlineData: true })
+ */
+export function extractAttachmentParts(
+  payload: any,
+  opts: { includeInlineData?: boolean } = {},
+): AttachmentPart[] {
   const out: AttachmentPart[] = [];
   const walk = (p: any) => {
     if (!p) return;
-    if (p.body?.attachmentId) {
+    const inlineData = opts.includeInlineData && p.filename && !p.body?.attachmentId ? p.body?.data : undefined;
+    if (p.body?.attachmentId || inlineData) {
       const headers = p.headers ?? [];
       const cd = headerVal(headers, "content-disposition") ?? "";
       const cid = headerVal(headers, "content-id");
       out.push({
-        attachmentId: p.body.attachmentId,
+        attachmentId: p.body.attachmentId ?? "",
         partId: p.partId ?? null,
         filename: p.filename ?? "",
         mimeType: p.mimeType ?? "application/octet-stream",
         size: p.body.size ?? 0,
         inline: /inline/i.test(cd) || !!cid,
         contentId: cid ? cid.replace(/^<|>$/g, "") : null,
+        ...(inlineData ? { data: inlineData } : {}),
       });
     }
     for (const c of p.parts ?? []) walk(c);

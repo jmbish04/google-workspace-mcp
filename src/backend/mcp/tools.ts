@@ -65,6 +65,7 @@ import {
 import { listTags, createTag, applyTags, findByTags } from "@/backend/drive/tags";
 import { uploadMessageAttachments, subjectFromPayload } from "@/backend/gmail/attachment-drive";
 import { attachmentManifest } from "@/backend/gmail/attachments";
+import { readAttachment } from "@/backend/gmail/read-attachment";
 import { extractBody, type BodyFormat } from "@/backend/gmail/body-extract";
 import {
   addRevision as addStudioRevision,
@@ -518,7 +519,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "read_file_content",
     description:
-      "Read a Drive file's content as text. Google Docs/Sheets/Slides are exported (to text/csv); other files are read directly. Best for feeding file content to the model.",
+      "Read a Drive file's content as text. Google Docs/Sheets/Slides are exported (to text/csv); PDF, Word, Excel, PowerPoint, OpenDocument and Numbers files are converted to Markdown (every sheet/page, max 25 MB; `convertedFrom` = original type); other files are read directly. Best for feeding file content to the model.",
     inputSchema: z.object({ fileId: z.string(), ...asUser }),
     async run({ env, sub }, a) {
       const out = await new DriveService(env, acct(sub, a)).readContent(a.fileId);
@@ -3130,6 +3131,26 @@ export const TOOLS: ToolDef[] = [
               detail: { attachments: attachments.length },
             }
           : undefined,
+      };
+    },
+  },
+  {
+    name: "gmail_read_attachment",
+    description:
+      "Read ONE Gmail attachment's contents as text, with NO Drive write. PDF, Word, Excel (every sheet), PowerPoint, OpenDocument and Numbers files are converted to Markdown; csv/txt/json and forwarded .eml are decoded. Pass filename (or partId when two files share a name); omit both when the message has one attachment. Returns { filename, partId, mimeType, size, content }.",
+    inputSchema: z.object({
+      messageId: z.string(),
+      filename: z.string().optional().describe("Attachment filename, as listed by gmail_get_message."),
+      partId: z.string().optional().describe("MIME part id, to choose between files with one name."),
+      ...asUser,
+    }),
+    async run({ env, sub }, a) {
+      return {
+        result: await readAttachment(env, new GmailService(env, acct(sub, a)), {
+          messageId: a.messageId,
+          filename: a.filename,
+          partId: a.partId,
+        }),
       };
     },
   },
