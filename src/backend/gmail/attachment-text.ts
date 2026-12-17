@@ -38,13 +38,23 @@ export function isEmlAttachment(mimeType: string, filename = ""): boolean {
 }
 
 /**
+ * Cap text at {@link MAX_DIRECT_TEXT_CHARS}, with an explicit marker when cut.
+ *
+ * @param text extracted text
+ * @returns the text, shortened when it is over the cap
+ * @example truncateText(markdown)
+ */
+export function truncateText(text: string): string {
+  if (text.length <= MAX_DIRECT_TEXT_CHARS) return text;
+  return `${text.slice(0, MAX_DIRECT_TEXT_CHARS)}\n[truncated: ${text.length.toLocaleString("en-US")} chars total]`;
+}
+
+/**
  * Decode a text attachment's bytes as UTF-8 (TextDecoder strips a BOM), truncated to
  * {@link MAX_DIRECT_TEXT_CHARS} with an explicit marker.
  */
 export function decodeUtf8Text(bytes: Uint8Array): string {
-  const text = new TextDecoder("utf-8").decode(bytes);
-  if (text.length <= MAX_DIRECT_TEXT_CHARS) return text;
-  return `${text.slice(0, MAX_DIRECT_TEXT_CHARS)}\n[truncated: ${text.length.toLocaleString("en-US")} chars total]`;
+  return truncateText(new TextDecoder("utf-8").decode(bytes));
 }
 
 /**

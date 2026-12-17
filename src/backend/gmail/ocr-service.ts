@@ -1,13 +1,15 @@
 /**
  * @file gmail/ocr-service.ts
- * @description Extract text from an attachment. PDFs are parsed in-worker with
- * unpdf; images/scanned docs go to an optional docling-serve instance
+ * @description Extract text from an attachment. Documents (PDF, Office,
+ * OpenDocument) are converted to Markdown by Cloudflare; if that fails, PDFs are
+ * parsed in-worker with unpdf; images/scanned docs go to an optional docling-serve instance
  * (DOCLING_URL). Deduplicated by content hash — if identical bytes were already
  * OCR'd (same md5 with ocr_text), that text is reused instead of re-running.
  */
 import { and, eq, isNotNull } from "drizzle-orm";
 import { extractText, getDocumentProxy } from "unpdf";
 
+import { tryToMarkdown } from "@/backend/lib/to-markdown";
 import { getDb } from "@/db";
 import { gmailMessageAttachments } from "@db/schemas";
 
@@ -24,6 +26,9 @@ export async function ocrAttachment(
     .where(and(eq(gmailMessageAttachments.md5, opts.hash), isNotNull(gmailMessageAttachments.ocrText)))
     .limit(1);
   if (prior[0]?.ocrText) return prior[0].ocrText;
+
+  const markdown = await tryToMarkdown(env, opts);
+  if (markdown) return markdown;
 
   const isPdf = opts.mimeType === "application/pdf" || opts.mimeType.includes("pdf");
   if (isPdf) {
