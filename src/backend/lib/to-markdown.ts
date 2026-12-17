@@ -8,11 +8,15 @@
  * Images are left out on purpose: Cloudflare runs two Workers AI models per
  * image, which costs neurons. The document formats below are free.
  *
+ * Every conversion is recorded in core-guardian (provider `workers-ai`, model
+ * `toMarkdown`, `account:paid`), because `env.AI` bypasses its metering.
+ *
  * Measured live 2026-12-17: PowerPoint works although the docs table omits it
  * (the `/supported` endpoint lists it), every sheet of a workbook is returned,
  * and a scanned PDF comes back as "success" holding only page headings.
  */
 import { truncateText } from "@/backend/gmail/attachment-text";
+import { registerGuardianUsage } from "@/backend/lib/guardian-ai";
 
 /** Extension → MIME type for every document format we send to the converter. */
 const CONVERTIBLE: Record<string, string> = {
@@ -77,8 +81,17 @@ export async function toMarkdown(
   if (!type) return null;
   const name = file.filename || "attachment";
   const blob = new Blob([file.bytes as unknown as BlobPart], { type });
-  // ai-guard-allow direct-ai-call: document conversion runs no model and bills no neurons; core-guardian has no route for it
+  // ai-guard-allow direct-ai-call: document conversion runs no model and bills no neurons; core-guardian has no route for it, so usage is registered below
   const result = await env.AI.toMarkdown({ name, blob }, { conversionOptions: { pdf: { metadata: false } } });
+  // Awaited, so the record is sent before the request can end. The AI binding
+  // always runs on this Worker's own account, which is the paid one.
+  await registerGuardianUsage(env, {
+    provider: "workers-ai",
+    model: "toMarkdown",
+    tokensOut: result.format === "error" ? 0 : result.tokens,
+    costUsd: 0,
+    taskDescription: `toMarkdown ${type} ${result.format === "error" ? "error" : "ok"} account:paid`,
+  });
   if (result.format === "error") throw new Error(`Could not convert ${name} to Markdown: ${result.error}`);
   if (!result.data.trim() || (type === CONVERTIBLE.pdf && isBlankPdf(result.data, name))) return null;
   return truncateText(result.data);
