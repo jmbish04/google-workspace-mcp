@@ -134,33 +134,33 @@ describe("gmail_send_draft", () => {
     expect(out.result).toMatchObject({ draftId: "d1", messageId: "sent-d1", threadId: "t1", schedules: { settled: 0 } });
     expect(sent).toEqual([expect.objectContaining({ id: "sent-d1", threadId: "t1", raw: "RAW-ONE" })]);
     expect(drafts.has("d1")).toBe(false);
-    // A read for the tracking id, then the send. Never a PUT: the draft goes out as stored.
-    expect(calls.map((c) => c.method)).toEqual(["GET", "POST"]);
-    expect(calls[1].url).toBe(`${BASE}/drafts/send`);
+    // An ids-only read (format=minimal: no body, so a large draft is never buffered), then the send.
+    // Never a PUT: the draft goes out as stored.
+    expect(calls).toEqual([
+      { url: `${BASE}/drafts/d1?format=minimal`, method: "GET" },
+      { url: `${BASE}/drafts/send`, method: "POST" },
+    ]);
     await expect(tool("gmail_get_draft")({ draftId: "d1" })).rejects.toThrow(/404/);
   });
 
-  it("marks this draft's email record as sent: same hidden id, same mailbox, a draft row holding this draft's id", async () => {
+  it("marks this draft's email record as sent: same mailbox, a draft row holding this draft's own id", async () => {
     await tool("gmail_send_draft")({ draftId: "d1" });
     const w = writesTo("email_records");
     expect(w).toHaveLength(1);
     expect(w[0].sql).toMatch(/^update "email_records" set "action" = \?, "thread_id" = \?, "message_id" = \? where/i);
-    expect(w[0].sql).toMatch(/"uuid" = \?.*"account" = \?.*"action" in \(\?, \?\).*"message_id" in \(\?, \?\)/i);
-    expect(w[0].params).toEqual(["send", "t1", "sent-d1", UUID, "me@self.com", "draft", "reply_draft", "d1", "msg-d1"]);
+    expect(w[0].sql).toMatch(/"account" = \?.*"action" in \(\?, \?\).*"message_id" in \(\?, \?\)/i);
+    expect(w[0].params).toEqual(["send", "t1", "sent-d1", "me@self.com", "draft", "reply_draft", "d1", "msg-d1"]);
   });
 
-  it("leaves email_records alone when the draft only quotes another message's marker", async () => {
-    // A Gmail reply quoting a worker-sent message carries that message's ref plus none (or another) of its own.
-    const OTHER = "11111111-2222-4333-8444-555555555555";
-    drafts.set("d3", { id: "d3", threadId: "t3", raw: "RAW-3", html: `<p>reply</p><blockquote>ref:${UUID}</blockquote><div>ref:${OTHER}</div>` });
+  it("never matches the log by a ref marker, so a quoted older message's row cannot be rewritten", async () => {
+    // A Gmail reply quoting a worker-sent message carries that message's ref marker.
+    drafts.set("d3", { id: "d3", threadId: "t3", raw: "RAW-3", html: `<p>reply</p><blockquote>ref:${UUID}</blockquote>` });
     await tool("gmail_send_draft")({ draftId: "d3" });
-    expect(writesTo("email_records")).toEqual([]);
-    expect(sent.map((m) => m.id)).toEqual(["sent-d3"]);
-  });
-
-  it("leaves email_records alone for a draft this worker never tracked", async () => {
-    await tool("gmail_send_draft")({ draftId: "d2" });
-    expect(writesTo("email_records")).toEqual([]);
+    const w = writesTo("email_records");
+    expect(w).toHaveLength(1);
+    expect(w[0].sql).not.toMatch(/"uuid"/);
+    expect(w[0].params).not.toContain(UUID);
+    expect(w[0].params.slice(-2)).toEqual(["d3", "msg-d3"]);
   });
 
   it("marks the draft's pending schedules sent, in this mailbox only", async () => {

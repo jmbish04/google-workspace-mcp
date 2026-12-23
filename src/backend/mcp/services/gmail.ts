@@ -558,15 +558,22 @@ export class GmailService {
    * removes the draft from Drafts as part of the send. Used by the
    * `gmail_send_draft` tool and the scheduled-send sweep.
    *
-   * The draft is read first, only to learn its hidden reference `uuid`, so the
-   * outgoing-email log row it created moves from "draft" to "send" with the
-   * sent message's ids. The read changes nothing; the draft goes out as stored.
-   * A failed read other than "not found" does not block the send.
+   * The draft is read first with `format=minimal` (ids only, no body, so a
+   * near-limit draft is never buffered) to learn its current message id. The
+   * outgoing-email log row this worker wrote for the draft, found by those ids,
+   * then moves from "draft" to "send". The read changes nothing; the draft goes
+   * out as stored. A failed read other than "not found" does not block the send.
    *
    * @throws Error naming the id when Gmail has no such draft for this account
    */
   async sendDraft(draftId: string): Promise<{ id: string; threadId?: string }> {
-    const view = await draftCall(draftId, () => this.getDraft(draftId)).catch((e: unknown) => {
+    const meta = await draftCall(draftId, () =>
+      googleJson<{ message?: { id?: string; threadId?: string } }>(
+        this.env,
+        this.sub,
+        `${BASE}/drafts/${encodeURIComponent(draftId)}?format=minimal`,
+      ),
+    ).catch((e: unknown) => {
       if (e instanceof Error && e.message.startsWith("Gmail draft not found")) throw e;
       return null;
     });
@@ -576,14 +583,11 @@ export class GmailService {
         body: JSON.stringify({ id: draftId }),
       }),
     );
-    // Exactly one marker, or it may be a quoted one from an older message: skip the log then.
-    if (view?.uuid && view.refCount === 1) {
-      await markEmailSent(
-        this.env,
-        { uuid: view.uuid, account: this.sub, ids: [draftId, view.messageId] },
-        { messageId: sent.id, threadId: sent.threadId ?? view.threadId },
-      );
-    }
+    await markEmailSent(
+      this.env,
+      { account: this.sub, ids: [draftId, meta?.message?.id ?? ""] },
+      { messageId: sent.id, threadId: sent.threadId ?? meta?.message?.threadId },
+    );
     return sent;
   }
 

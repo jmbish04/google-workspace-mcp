@@ -109,20 +109,21 @@ export async function upsertEmailRecord(env: Env, r: EmailRecordInput): Promise<
  * them. A draft this worker never tracked has no matching row, and nothing
  * changes. Best-effort, like {@link recordEmail}.
  *
- * The row must match on all of: the hidden `uuid`, the mailbox (`account`),
- * a draft action, and a stored id that is THIS draft's. That last test is what
- * stops a reply which quotes an older worker message, or a marker copied into
- * another mailbox, from rewriting the older message's row. A new draft stores
- * its draft id and an edited one its message id, so both are accepted.
+ * The row must match on all of: the mailbox (`account`), a draft action, and a
+ * stored id that is THIS draft's. A new draft stores its draft id and an edited
+ * one its current message id, so both are accepted. Matching by ids, not by the
+ * hidden `ref:` marker, means a reply that quotes an older worker message (and
+ * so carries its marker) can never rewrite the older message's row, and no
+ * draft body has to be read to find a marker.
  *
  * @param env - Worker env with the D1 binding
- * @param draft - `uuid` from the draft's own marker, `account` the mailbox, `ids` the draft id and its current message id
+ * @param draft - `account` the mailbox, `ids` the draft id and its current message id
  * @param sent - the message id and thread id that users.drafts.send returned
- * @example await markEmailSent(env, { uuid, account, ids: [draftId, view.messageId] }, { messageId: sent.id })
+ * @example await markEmailSent(env, { account, ids: [draftId, draftMessageId] }, { messageId: sent.id })
  */
 export async function markEmailSent(
   env: Env,
-  draft: { uuid: string; account: string; ids: string[] },
+  draft: { account: string; ids: string[] },
   sent: { messageId: string; threadId?: string },
 ): Promise<void> {
   const ids = draft.ids.filter(Boolean);
@@ -133,7 +134,6 @@ export async function markEmailSent(
       .set({ action: "send", messageId: sent.messageId, ...(sent.threadId ? { threadId: sent.threadId } : {}) })
       .where(
         and(
-          eq(emailRecords.uuid, draft.uuid),
           eq(emailRecords.account, draft.account),
           inArray(emailRecords.action, ["draft", "reply_draft"]),
           inArray(emailRecords.messageId, ids),
