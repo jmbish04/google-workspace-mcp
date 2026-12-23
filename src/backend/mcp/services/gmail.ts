@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 
-import { googleJson } from "../googleClient";
+import { GoogleApiError, googleFetch, googleJson } from "../googleClient";
 import { getDb } from "@/db";
 import { globalConfig } from "@db/schemas";
 import { buildOutgoingRaw } from "@/backend/gmail/build-outgoing";
@@ -136,6 +136,24 @@ function headerMap(headers: { name?: string; value?: string }[]): Record<string,
 }
 
 const BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
+
+/**
+ * Run a call against one draft id and turn Gmail's "no such draft" answer
+ * (404, or 400 "Invalid id value" for a malformed id) into an error that
+ * names the id. Every other failure passes through unchanged.
+ */
+async function draftCall<T>(draftId: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof GoogleApiError && (e.status === 404 || (e.status === 400 && /invalid id/i.test(e.body)))) {
+      throw new Error(
+        `Gmail draft not found: ${draftId}. It may already have been sent or deleted, or it belongs to another mailbox (check as_user).`,
+      );
+    }
+    throw e;
+  }
+}
 
 // Extracts bare email addresses from a comma-separated header value, handling "Name <a@b.com>" forms.
 function extractEmails(headerValue: string | undefined): string[] {
@@ -535,12 +553,33 @@ export class GmailService {
     return { draftId: String(updated.id ?? draftId), messageId, threadId, uuid, attachments: attachmentReport, body: bodyReport };
   }
 
-  /** Send an existing draft by id (used by the scheduled-send sweep). */
+  /**
+   * Send an existing draft by id, exactly as stored (users.drafts.send). Gmail
+   * removes the draft from Drafts as part of the send. Used by the
+   * `gmail_send_draft` tool and the scheduled-send sweep.
+   *
+   * @throws Error naming the id when Gmail has no such draft for this account
+   */
   async sendDraft(draftId: string): Promise<{ id: string; threadId?: string }> {
-    return googleJson<{ id: string; threadId?: string }>(this.env, this.sub, `${BASE}/drafts/send`, {
-      method: "POST",
-      body: JSON.stringify({ id: draftId }),
-    });
+    return draftCall(draftId, () =>
+      googleJson<{ id: string; threadId?: string }>(this.env, this.sub, `${BASE}/drafts/send`, {
+        method: "POST",
+        body: JSON.stringify({ id: draftId }),
+      }),
+    );
+  }
+
+  /**
+   * Permanently delete a draft (users.drafts.delete). Gmail skips the Trash, so
+   * this cannot be undone.
+   *
+   * @throws Error naming the id when Gmail has no such draft for this account
+   */
+  async deleteDraft(draftId: string): Promise<{ draftId: string; deleted: true }> {
+    await draftCall(draftId, () =>
+      googleFetch(this.env, this.sub, `${BASE}/drafts/${encodeURIComponent(draftId)}`, { method: "DELETE" }),
+    );
+    return { draftId, deleted: true };
   }
 
   async getProfile(): Promise<{ emailAddress: string }> {

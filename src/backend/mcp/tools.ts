@@ -2524,6 +2524,40 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "gmail_delete_draft",
+    description:
+      "DESTRUCTIVE: permanently delete a Gmail DRAFT by id (users.drafts.delete). Gmail skips the Trash, so it cannot be undone — confirm the draft with gmail_get_draft first. Use it to clear a draft you replaced or abandoned. To send a reviewed draft instead, use gmail_send_draft, which leaves nothing behind. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, deleted: true }.",
+    inputSchema: z.object({
+      draftId: z.string().min(1).describe("Gmail draft id (from gmail_create_draft, gmail_draft_html, or gmail_get_draft)."),
+      ...asUser,
+    }),
+    async run({ env, sub }, a) {
+      const r = await new GmailService(env, acct(sub, a)).deleteDraft(a.draftId);
+      return { result: r, asset: { assetType: "gmail", googleId: a.draftId, action: "delete", detail: { draft: true } } };
+    },
+  },
+  {
+    name: "gmail_send_draft",
+    description:
+      "Send an existing Gmail DRAFT by id, exactly as stored (users.drafts.send): recipients, subject, body, thread and attachments are not changed. Gmail removes it from Drafts as it sends, so nothing is left behind — use this instead of gmail_send when a draft was reviewed. Edit it first with gmail_update_draft if needed. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, messageId, threadId }.",
+    inputSchema: z.object({
+      draftId: z.string().min(1).describe("Gmail draft id to send (from gmail_create_draft, gmail_draft_html, or gmail_get_draft)."),
+      ...asUser,
+    }),
+    async run({ env, sub }, a) {
+      const sent = await new GmailService(env, acct(sub, a)).sendDraft(a.draftId);
+      return {
+        result: { draftId: a.draftId, messageId: sent.id, threadId: sent.threadId },
+        asset: {
+          assetType: "gmail",
+          googleId: sent.id,
+          action: "create",
+          detail: { fromDraft: a.draftId, ...(sent.threadId ? { threadId: sent.threadId } : {}) },
+        },
+      };
+    },
+  },
+  {
     name: "gmail_update_draft",
     description:
       "Non-destructively edit an existing Gmail DRAFT in place — the fix for 'I can't add a Cc to a draft'. Gmail has no partial update, so this reads the draft, merges your changes, and rewrites it while PRESERVING its threadId, In-Reply-To and References (it stays in its thread) and its existing attachments (inline images keep rendering). The body ALWAYS rebuilds through the house Gmail HTML standard — send `markdown`/`html`/`text` and never hand-write inline CSS — and the draft keeps its single hidden reference id. To add a Cc without re-typing the whole list, pass `addCc` (de-duplicated). `mode` controls the body edit: replace (default), append, or prepend. Omit the body to change only headers. Returns { draftId, messageId, threadId, uuid, attachments, body report }.",
