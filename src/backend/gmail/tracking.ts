@@ -9,7 +9,7 @@
  * Best-effort: recording never throws into the send path (a logging failure must
  * not block the actual email).
  */
-import { and, desc, eq, gte, like, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, like, lte } from "drizzle-orm";
 
 import { getDb } from "@/db";
 import { refMarkerHtml } from "@/backend/gmail/compose";
@@ -104,22 +104,41 @@ export async function upsertEmailRecord(env: Env, r: EmailRecordInput): Promise<
 }
 
 /**
- * Mark a tracked draft as sent: the row keyed by the draft's hidden `uuid`
- * becomes `action: "send"` with the sent message's ids. Subject, recipients
- * and body are left as the draft recorded them. A draft this worker never
- * tracked has no row, and nothing changes. Best-effort, like {@link recordEmail}.
+ * Mark a tracked draft as sent: its row becomes `action: "send"` with the sent
+ * message's ids. Subject, recipients and body are left as the draft recorded
+ * them. A draft this worker never tracked has no matching row, and nothing
+ * changes. Best-effort, like {@link recordEmail}.
+ *
+ * The row must match on all of: the hidden `uuid`, the mailbox (`account`),
+ * a draft action, and a stored id that is THIS draft's. That last test is what
+ * stops a reply which quotes an older worker message, or a marker copied into
+ * another mailbox, from rewriting the older message's row. A new draft stores
+ * its draft id and an edited one its message id, so both are accepted.
  *
  * @param env - Worker env with the D1 binding
- * @param uuid - the draft's hidden reference id (from GmailService.getDraft)
- * @param ids - the message id and thread id that users.drafts.send returned
- * @example await markEmailSent(env, view.uuid, { messageId: sent.id, threadId: sent.threadId })
+ * @param draft - `uuid` from the draft's own marker, `account` the mailbox, `ids` the draft id and its current message id
+ * @param sent - the message id and thread id that users.drafts.send returned
+ * @example await markEmailSent(env, { uuid, account, ids: [draftId, view.messageId] }, { messageId: sent.id })
  */
-export async function markEmailSent(env: Env, uuid: string, ids: { messageId: string; threadId?: string }): Promise<void> {
+export async function markEmailSent(
+  env: Env,
+  draft: { uuid: string; account: string; ids: string[] },
+  sent: { messageId: string; threadId?: string },
+): Promise<void> {
+  const ids = draft.ids.filter(Boolean);
+  if (!ids.length) return;
   try {
     await getDb(env)
       .update(emailRecords)
-      .set({ action: "send", messageId: ids.messageId, ...(ids.threadId ? { threadId: ids.threadId } : {}) })
-      .where(eq(emailRecords.uuid, uuid));
+      .set({ action: "send", messageId: sent.messageId, ...(sent.threadId ? { threadId: sent.threadId } : {}) })
+      .where(
+        and(
+          eq(emailRecords.uuid, draft.uuid),
+          eq(emailRecords.account, draft.account),
+          inArray(emailRecords.action, ["draft", "reply_draft"]),
+          inArray(emailRecords.messageId, ids),
+        ),
+      );
   } catch {
     /* logging must never break the send */
   }

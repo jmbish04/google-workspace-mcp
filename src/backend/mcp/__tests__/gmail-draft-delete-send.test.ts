@@ -57,13 +57,13 @@ function fakeGmail(url: string, init: RequestInit = {}): Response {
   return new Response("unexpected call", { status: 500 });
 }
 
-/** A D1 binding that records each statement and answers every query with no rows. */
-function fakeD1() {
+/** A D1 binding that records each statement; `rowsFor` answers SELECTs (default: no rows). */
+function fakeD1(rowsFor: (sql: string) => unknown[][] = () => []) {
   const stmt = (sql: string, params: unknown[] = []) => ({
     bind: (...p: unknown[]) => stmt(sql, p),
     async run() { sqls.push({ sql, params }); return { success: true, results: [], meta: {} }; },
     async all() { sqls.push({ sql, params }); return { success: true, results: [], meta: {} }; },
-    async raw() { sqls.push({ sql, params }); return []; },
+    async raw() { sqls.push({ sql, params }); return /^select/i.test(sql) ? rowsFor(sql) : []; },
     async first() { sqls.push({ sql, params }); return null; },
   });
   return { prepare: (sql: string) => stmt(sql), batch: async () => [] };
@@ -140,12 +140,22 @@ describe("gmail_send_draft", () => {
     await expect(tool("gmail_get_draft")({ draftId: "d1" })).rejects.toThrow(/404/);
   });
 
-  it("marks the tracked email record as sent, keyed by the draft's hidden id", async () => {
+  it("marks this draft's email record as sent: same hidden id, same mailbox, a draft row holding this draft's id", async () => {
     await tool("gmail_send_draft")({ draftId: "d1" });
     const w = writesTo("email_records");
     expect(w).toHaveLength(1);
-    expect(w[0].sql).toMatch(/^update "email_records" set "action" = \?, "thread_id" = \?, "message_id" = \? where "email_records"\."uuid" = \?/i);
-    expect(w[0].params).toEqual(["send", "t1", "sent-d1", UUID]);
+    expect(w[0].sql).toMatch(/^update "email_records" set "action" = \?, "thread_id" = \?, "message_id" = \? where/i);
+    expect(w[0].sql).toMatch(/"uuid" = \?.*"account" = \?.*"action" in \(\?, \?\).*"message_id" in \(\?, \?\)/i);
+    expect(w[0].params).toEqual(["send", "t1", "sent-d1", UUID, "me@self.com", "draft", "reply_draft", "d1", "msg-d1"]);
+  });
+
+  it("leaves email_records alone when the draft only quotes another message's marker", async () => {
+    // A Gmail reply quoting a worker-sent message carries that message's ref plus none (or another) of its own.
+    const OTHER = "11111111-2222-4333-8444-555555555555";
+    drafts.set("d3", { id: "d3", threadId: "t3", raw: "RAW-3", html: `<p>reply</p><blockquote>ref:${UUID}</blockquote><div>ref:${OTHER}</div>` });
+    await tool("gmail_send_draft")({ draftId: "d3" });
+    expect(writesTo("email_records")).toEqual([]);
+    expect(sent.map((m) => m.id)).toEqual(["sent-d3"]);
   });
 
   it("leaves email_records alone for a draft this worker never tracked", async () => {
@@ -174,6 +184,18 @@ describe("gmail_send_draft", () => {
   it("acts as as_user when given", async () => {
     await tool("gmail_send_draft")({ draftId: "d2", as_user: "other@example.com" });
     expect(vi.mocked(getAccessToken)).toHaveBeenLastCalledWith(expect.anything(), "other@example.com");
+  });
+
+  it("the hourly sweep cannot stamp an error on a schedule a manual send already settled", async () => {
+    // The sweep loaded the row while it was pending; meanwhile gmail_send_draft sent the draft.
+    const { sweepScheduledSends } = await import("@/backend/gmail/scheduled-send");
+    const pendingRow = [7, "gone", "me@self.com", "me@self.com", "* * * * *", 0, null, null, null, Math.floor(Date.now() / 1000) - 7200, null];
+    const env = { DB: fakeD1((sql) => (/from "scheduled_sends"/.test(sql) ? [pendingRow] : [])) } as unknown as Env;
+    const out = await sweepScheduledSends(env);
+    expect(out).toEqual({ checked: 1, sent: 0 });
+    const errorWrite = writesTo("scheduled_sends").find((s) => /"error" = \?/.test(s.sql));
+    expect(errorWrite?.sql).toMatch(/where \("scheduled_sends"\."id" = \? and "scheduled_sends"\."sent" = \?\)/i);
+    expect(errorWrite?.params.slice(-2)).toEqual([7, 0]);
   });
 
   it("rejects an empty id before calling Gmail", () => {

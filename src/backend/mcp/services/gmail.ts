@@ -576,7 +576,14 @@ export class GmailService {
         body: JSON.stringify({ id: draftId }),
       }),
     );
-    if (view?.uuid) await markEmailSent(this.env, view.uuid, { messageId: sent.id, threadId: sent.threadId ?? view.threadId });
+    // Exactly one marker, or it may be a quoted one from an older message: skip the log then.
+    if (view?.uuid && view.refCount === 1) {
+      await markEmailSent(
+        this.env,
+        { uuid: view.uuid, account: this.sub, ids: [draftId, view.messageId] },
+        { messageId: sent.id, threadId: sent.threadId ?? view.threadId },
+      );
+    }
     return sent;
   }
 

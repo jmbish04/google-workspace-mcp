@@ -76,10 +76,12 @@ export async function sweepScheduledSends(env: Env, now: number = Date.now()): P
         .where(eq(scheduledSends.id, row.id));
       sent += 1;
     } catch (e) {
+      // Only while still unsent: a manual gmail_send_draft may have settled this
+      // row after the sweep loaded it, and that send's 404 here is not an error.
       await db
         .update(scheduledSends)
         .set({ lastCheckedAt: now, error: e instanceof Error ? e.message : String(e) })
-        .where(eq(scheduledSends.id, row.id));
+        .where(and(eq(scheduledSends.id, row.id), eq(scheduledSends.sent, false)));
     }
   }
 
