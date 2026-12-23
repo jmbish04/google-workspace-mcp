@@ -8,12 +8,50 @@
  * ponytail: no per-row lock — a slow send overlapping the next hourly tick could
  * double-send. Add a "sending" claim column if that ever bites.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { getDb } from "@/backend/db";
 import { scheduledSends } from "@db/schemas";
 import { GmailService } from "@/backend/mcp/services/gmail";
 import { cronDueSince } from "./cron";
+
+/**
+ * Settle the pending schedules for a draft that was just sent or deleted by
+ * hand (gmail_send_draft / gmail_delete_draft). Without this the hourly sweep
+ * keeps retrying a draft id that no longer exists and the schedule stays
+ * pending in the UI. A send marks the rows sent with the message id; a delete
+ * removes them, exactly as cancelling from the scheduled-sends page does.
+ * Only unsent rows for this draft in this mailbox (`accountRef`) are touched.
+ *
+ * @param env - Worker env with the D1 binding
+ * @param accountRef - the token ref the tool acted as (same value gmail_schedule_send stores)
+ * @param draftId - the Gmail draft id
+ * @param outcome - `{ sentMessageId }` after a send, `"deleted"` after a delete
+ * @returns how many schedule rows were settled; never throws (the Gmail action already happened)
+ * @example await settleScheduledSends(env, ref, "r123", { sentMessageId: "m9" })
+ */
+export async function settleScheduledSends(
+  env: Env,
+  accountRef: string,
+  draftId: string,
+  outcome: { sentMessageId: string } | "deleted",
+): Promise<{ settled: number } | { error: string }> {
+  try {
+    const db = getDb(env);
+    const match = and(eq(scheduledSends.draftId, draftId), eq(scheduledSends.accountRef, accountRef), eq(scheduledSends.sent, false));
+    const rows =
+      outcome === "deleted"
+        ? await db.delete(scheduledSends).where(match).returning({ id: scheduledSends.id })
+        : await db
+            .update(scheduledSends)
+            .set({ sent: true, sentMessageId: outcome.sentMessageId, sentAt: new Date(), error: null })
+            .where(match)
+            .returning({ id: scheduledSends.id });
+    return { settled: rows.length };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 /** Send every scheduled draft that has come due. Returns counts for logging. */
 export async function sweepScheduledSends(env: Env, now: number = Date.now()): Promise<{ checked: number; sent: number }> {

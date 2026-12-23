@@ -85,6 +85,7 @@ import * as ingest from "@/backend/gmail/ingest-admin";
 import { getMessageIndexed, getThreadIndexed, syncThread } from "@/backend/gmail/thread-index";
 import { composeBody, inlineGmailStyles } from "@/backend/gmail/compose";
 import { isValidCron } from "@/backend/gmail/cron";
+import { settleScheduledSends } from "@/backend/gmail/scheduled-send";
 import { seedBuiltinTemplates } from "@/backend/gmail/email-templates";
 import { parseRawMessage } from "@/backend/gmail/parse-message";
 import { searchGmail } from "@/backend/gmail/search-service";
@@ -2526,28 +2527,37 @@ export const TOOLS: ToolDef[] = [
   {
     name: "gmail_delete_draft",
     description:
-      "DESTRUCTIVE: permanently delete a Gmail DRAFT by id (users.drafts.delete). Gmail skips the Trash, so it cannot be undone — confirm the draft with gmail_get_draft first. Use it to clear a draft you replaced or abandoned. To send a reviewed draft instead, use gmail_send_draft, which leaves nothing behind. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, deleted: true }.",
+      "DESTRUCTIVE: permanently delete a Gmail DRAFT by id (users.drafts.delete). Gmail skips the Trash, so it cannot be undone — confirm the draft with gmail_get_draft first. Use it to clear a draft you replaced or abandoned. To send a reviewed draft instead, use gmail_send_draft, which leaves nothing behind. Any pending gmail_schedule_send for the draft is cancelled. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, deleted: true, schedules }.",
     inputSchema: z.object({
       draftId: z.string().min(1).describe("Gmail draft id (from gmail_create_draft, gmail_draft_html, or gmail_get_draft)."),
       ...asUser,
     }),
     async run({ env, sub }, a) {
-      const r = await new GmailService(env, acct(sub, a)).deleteDraft(a.draftId);
-      return { result: r, asset: { assetType: "gmail", googleId: a.draftId, action: "delete", detail: { draft: true } } };
+      const ref = acct(sub, a);
+      const r = await new GmailService(env, ref).deleteDraft(a.draftId);
+      // A pending gmail_schedule_send for this draft would retry a missing id every hour: cancel it.
+      const schedules = await settleScheduledSends(env, ref, a.draftId, "deleted");
+      return {
+        result: { ...r, schedules },
+        asset: { assetType: "gmail", googleId: a.draftId, action: "delete", detail: { draft: true } },
+      };
     },
   },
   {
     name: "gmail_send_draft",
     description:
-      "Send an existing Gmail DRAFT by id, exactly as stored (users.drafts.send): recipients, subject, body, thread and attachments are not changed. Gmail removes it from Drafts as it sends, so nothing is left behind — use this instead of gmail_send when a draft was reviewed. Edit it first with gmail_update_draft if needed. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, messageId, threadId }.",
+      "Send an existing Gmail DRAFT by id, exactly as stored (users.drafts.send): recipients, subject, body, thread and attachments are not changed. Gmail removes it from Drafts as it sends, so nothing is left behind — use this instead of gmail_send when a draft was reviewed. Edit it first with gmail_update_draft if needed. Any pending gmail_schedule_send for the draft is marked sent, and the worker's email log records it as sent. An unknown id throws 'Gmail draft not found: <id>'. Returns { draftId, messageId, threadId, schedules }.",
     inputSchema: z.object({
       draftId: z.string().min(1).describe("Gmail draft id to send (from gmail_create_draft, gmail_draft_html, or gmail_get_draft)."),
       ...asUser,
     }),
     async run({ env, sub }, a) {
-      const sent = await new GmailService(env, acct(sub, a)).sendDraft(a.draftId);
+      const ref = acct(sub, a);
+      const sent = await new GmailService(env, ref).sendDraft(a.draftId);
+      // A pending gmail_schedule_send for this draft is now done: mark it sent so the sweep stops.
+      const schedules = await settleScheduledSends(env, ref, a.draftId, { sentMessageId: sent.id });
       return {
-        result: { draftId: a.draftId, messageId: sent.id, threadId: sent.threadId },
+        result: { draftId: a.draftId, messageId: sent.id, threadId: sent.threadId, schedules },
         asset: {
           assetType: "gmail",
           googleId: sent.id,

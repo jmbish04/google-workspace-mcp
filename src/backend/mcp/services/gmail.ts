@@ -6,7 +6,7 @@ import { globalConfig } from "@db/schemas";
 import { buildOutgoingRaw } from "@/backend/gmail/build-outgoing";
 import { sendRawMessage, createRawDraft } from "@/backend/gmail/upload-transport";
 import { formatAddress } from "@/backend/gmail/mime";
-import { newEmailUuid, recordEmail, upsertEmailRecord } from "@/backend/gmail/tracking";
+import { markEmailSent, newEmailUuid, recordEmail, upsertEmailRecord } from "@/backend/gmail/tracking";
 import { extractBody } from "@/backend/gmail/body-extract";
 import { extractAttachmentParts } from "@/backend/gmail/attachments";
 import { mergeAddresses, mergeDraftBody, type DraftBodyMode } from "@/backend/gmail/draft-edit";
@@ -558,15 +558,26 @@ export class GmailService {
    * removes the draft from Drafts as part of the send. Used by the
    * `gmail_send_draft` tool and the scheduled-send sweep.
    *
+   * The draft is read first, only to learn its hidden reference `uuid`, so the
+   * outgoing-email log row it created moves from "draft" to "send" with the
+   * sent message's ids. The read changes nothing; the draft goes out as stored.
+   * A failed read other than "not found" does not block the send.
+   *
    * @throws Error naming the id when Gmail has no such draft for this account
    */
   async sendDraft(draftId: string): Promise<{ id: string; threadId?: string }> {
-    return draftCall(draftId, () =>
+    const view = await draftCall(draftId, () => this.getDraft(draftId)).catch((e: unknown) => {
+      if (e instanceof Error && e.message.startsWith("Gmail draft not found")) throw e;
+      return null;
+    });
+    const sent = await draftCall(draftId, () =>
       googleJson<{ id: string; threadId?: string }>(this.env, this.sub, `${BASE}/drafts/send`, {
         method: "POST",
         body: JSON.stringify({ id: draftId }),
       }),
     );
+    if (view?.uuid) await markEmailSent(this.env, view.uuid, { messageId: sent.id, threadId: sent.threadId ?? view.threadId });
+    return sent;
   }
 
   /**
