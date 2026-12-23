@@ -9,7 +9,7 @@
  * Best-effort: recording never throws into the send path (a logging failure must
  * not block the actual email).
  */
-import { and, desc, eq, gte, like, lte } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, like, lte } from "drizzle-orm";
 
 import { getDb } from "@/db";
 import { refMarkerHtml } from "@/backend/gmail/compose";
@@ -100,6 +100,47 @@ export async function upsertEmailRecord(env: Env, r: EmailRecordInput): Promise<
       });
   } catch {
     /* logging must never break the edit */
+  }
+}
+
+/**
+ * Mark a tracked draft as sent: its row becomes `action: "send"` with the sent
+ * message's ids. Subject, recipients and body are left as the draft recorded
+ * them. A draft this worker never tracked has no matching row, and nothing
+ * changes. Best-effort, like {@link recordEmail}.
+ *
+ * The row must match on all of: the mailbox (`account`), a draft action, and a
+ * stored id that is THIS draft's. A new draft stores its draft id and an edited
+ * one its current message id, so both are accepted. Matching by ids, not by the
+ * hidden `ref:` marker, means a reply that quotes an older worker message (and
+ * so carries its marker) can never rewrite the older message's row, and no
+ * draft body has to be read to find a marker.
+ *
+ * @param env - Worker env with the D1 binding
+ * @param draft - `account` the mailbox, `ids` the draft id and its current message id
+ * @param sent - the message id and thread id that users.drafts.send returned
+ * @example await markEmailSent(env, { account, ids: [draftId, draftMessageId] }, { messageId: sent.id })
+ */
+export async function markEmailSent(
+  env: Env,
+  draft: { account: string; ids: string[] },
+  sent: { messageId: string; threadId?: string },
+): Promise<void> {
+  const ids = draft.ids.filter(Boolean);
+  if (!ids.length) return;
+  try {
+    await getDb(env)
+      .update(emailRecords)
+      .set({ action: "send", messageId: sent.messageId, ...(sent.threadId ? { threadId: sent.threadId } : {}) })
+      .where(
+        and(
+          eq(emailRecords.account, draft.account),
+          inArray(emailRecords.action, ["draft", "reply_draft"]),
+          inArray(emailRecords.messageId, ids),
+        ),
+      );
+  } catch {
+    /* logging must never break the send */
   }
 }
 
