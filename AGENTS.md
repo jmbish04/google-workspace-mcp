@@ -21,8 +21,9 @@ and wraps the `gh-tools` CLI, which already solves the auth this machine trips o
 `run`, so a script that fails on its first line says so instead of reading as a
 success. `bash scripts/run.sh --self-check` proves its own checks can fail.
 
-Work is tracked in **colby-maestro** (`https://colby-maestro.hacolby.workers.dev/mcp`,
-bearer `$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never
+Work is tracked in **colby-maestro** (`https://maestro.hacolby.app/mcp`; on the LAN
+or with the tunnel down, `http://192.168.1.61/mcp`; bearer
+`$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never
 in colby-ecosystem, which only stores config. Refresh this block with
 `.agents/ecosystem/pull-agents`.
 

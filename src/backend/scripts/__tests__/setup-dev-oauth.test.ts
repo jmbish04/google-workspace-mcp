@@ -8,7 +8,7 @@
  */
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const scriptUrl = pathToFileURL(join(process.cwd(), "scripts", "setup-dev-oauth.mjs")).href;
 let m: any;
@@ -90,5 +90,68 @@ describe("secretNames", () => {
 describe("consoleUrls", () => {
   it("points at the client's Console page in its project", () => {
     expect(m.consoleUrls("abc.apps.googleusercontent.com", "p1")[0]).toBe("https://console.cloud.google.com/auth/clients/abc.apps.googleusercontent.com?project=p1");
+  });
+});
+
+describe("withQuietWrangler", () => {
+  // The bug: WRANGLER_LOG=error was left set for the whole run, so every
+  // `wrangler secret list` child printed nothing and all 4 secrets read as missing.
+  let saved: string | undefined;
+  beforeEach(() => {
+    saved = process.env.WRANGLER_LOG;
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.WRANGLER_LOG;
+    else process.env.WRANGLER_LOG = saved;
+  });
+
+  it("quiets wrangler inside the call and leaves WRANGLER_LOG unset afterwards", () => {
+    delete process.env.WRANGLER_LOG;
+    const inside = m.withQuietWrangler(() => process.env.WRANGLER_LOG);
+    expect(inside).toBe("error");
+    expect("WRANGLER_LOG" in process.env).toBe(false);
+  });
+
+  it("keeps a level the caller already set, and restores it", () => {
+    process.env.WRANGLER_LOG = "debug";
+    expect(m.withQuietWrangler(() => process.env.WRANGLER_LOG)).toBe("debug");
+    expect(process.env.WRANGLER_LOG).toBe("debug");
+  });
+
+  it("restores WRANGLER_LOG even when the call throws", () => {
+    delete process.env.WRANGLER_LOG;
+    expect(() => m.withQuietWrangler(() => { throw new Error("bad config"); })).toThrow("bad config");
+    expect("WRANGLER_LOG" in process.env).toBe(false);
+  });
+});
+
+describe("parseSecretList", () => {
+  const listJson = JSON.stringify([
+    { name: "GOOGLE_CLIENT_ID", type: "secret_text" },
+    { name: "GOOGLE_CLIENT_SECRET", type: "secret_text" },
+  ], null, 2);
+
+  it("reads the names from wrangler's JSON", () => {
+    expect(m.parseSecretList(listJson)).toEqual(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]);
+  });
+
+  it("skips text before the JSON that itself contains [", () => {
+    expect(m.parseSecretList(`▲ [WARNING] env.dev notes\n${listJson}\n`)).toEqual(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]);
+  });
+
+  it("returns an empty list for a Worker with no secrets", () => {
+    expect(m.parseSecretList("[]")).toEqual([]);
+  });
+
+  it("returns null for empty or unreadable output, so it is never mistaken for 'no secrets'", () => {
+    expect(m.parseSecretList("")).toBeNull();
+    expect(m.parseSecretList("✘ [ERROR] Authentication error")).toBeNull();
+  });
+});
+
+describe("missingFrom", () => {
+  it("names only the secrets the list lacks", () => {
+    expect(m.missingFrom(["A", "C"], ["A", "B", "C", "D"])).toEqual(["B", "D"]);
+    expect(m.missingFrom(["A", "B"], ["A", "B"])).toEqual([]);
   });
 });
