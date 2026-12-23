@@ -206,6 +206,63 @@ export function classifyTokenProbe(json) {
 }
 
 /**
+ * Run `fn` with WRANGLER_LOG=error (unless already set), then put the variable
+ * back exactly as it was. Used to hide wrangler's env.dev "not inherited" notes
+ * during the in-process config read. Left set, it reaches every wrangler child
+ * this script spawns, and `wrangler secret list` prints its JSON through the
+ * same logger: with WRANGLER_LOG=error it prints nothing at all, which is why
+ * every secret used to read as missing after a successful push.
+ *
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withQuietWrangler(fn) {
+  const prior = process.env.WRANGLER_LOG;
+  process.env.WRANGLER_LOG ??= "error";
+  try {
+    return fn();
+  } finally {
+    if (prior === undefined) delete process.env.WRANGLER_LOG;
+    else process.env.WRANGLER_LOG = prior;
+  }
+}
+
+/**
+ * Read the secret names out of `wrangler secret list --format json` stdout.
+ * Tolerates text before the JSON array (a banner or warning that itself
+ * contains `[`) by trying each `[` until one starts a parseable array.
+ *
+ * @param {string} stdout
+ * @returns {string[]|null} the names, or null when no JSON array of secrets is found
+ * @example parseSecretList('[{"name":"A","type":"secret_text"}]') // ["A"]
+ */
+export function parseSecretList(stdout) {
+  const text = String(stdout ?? "");
+  for (let i = text.indexOf("["); i !== -1; i = text.indexOf("[", i + 1)) {
+    try {
+      const arr = JSON.parse(text.slice(i));
+      if (Array.isArray(arr) && arr.every((s) => s && typeof s.name === "string")) return arr.map((s) => s.name);
+    } catch {
+      /* not the array: try the next `[` */
+    }
+  }
+  return null;
+}
+
+/**
+ * Names in `want` that `listed` does not contain.
+ *
+ * @param {string[]} listed
+ * @param {string[]} want
+ * @returns {string[]}
+ */
+export function missingFrom(listed, want) {
+  const have = new Set(listed);
+  return want.filter((k) => !have.has(k));
+}
+
+/**
  * Worker secret names for a client role.
  *
  * @param {"shared"|"account"} role
@@ -556,10 +613,9 @@ async function main() {
   let workerName;
   let baseUrl;
   try {
-    process.env.WRANGLER_LOG ??= "error"; // hide the env.dev "not inherited" notes
     const require = createRequire(join(repoRoot, "package.json"));
     const { unstable_readConfig } = require("wrangler");
-    const cfg = unstable_readConfig({ config: wranglerConfig, env: envName });
+    const cfg = withQuietWrangler(() => unstable_readConfig({ config: wranglerConfig, env: envName }));
     workerName = cfg.name;
     baseUrl = String(cfg.vars?.PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
   } catch (err) {
@@ -640,19 +696,22 @@ async function main() {
     bad(`wrangler secret bulk failed (exit ${put.status}): ${(put.stderr || put.stdout).trim().split("\n").slice(-3).join(" ")}`);
     process.exit(1);
   }
+  // "Could not read the list" and "the list lacks a name" are different
+  // failures: an unreadable list used to be reported as every secret missing.
+  const want = Object.keys(secrets);
   const list = wrangler(["secret", "list", "--env", envName, "--config", wranglerConfig, "--format", "json"]);
-  const names = new Set();
-  try {
-    for (const s of JSON.parse(list.stdout.slice(list.stdout.indexOf("[")))) names.add(s.name);
-  } catch {
-    /* fall through to the check below */
-  }
-  const missingSecrets = Object.keys(secrets).filter((k) => !names.has(k));
-  if (missingSecrets.length) {
-    bad(`secret list does not show: ${missingSecrets.join(", ")}`);
+  const listed = list.status === 0 ? parseSecretList(list.stdout) : null;
+  if (!listed) {
+    const tail = (list.stderr || list.stdout).trim().split("\n").slice(-3).join(" ") || "no output";
+    bad(`could not read \`wrangler secret list\` (exit ${list.status}): ${tail}`);
     process.exit(1);
   }
-  ok(`${Object.keys(secrets).length} secrets are set on ${workerName} (values not shown)`);
+  const missingSecrets = missingFrom(listed, want);
+  if (missingSecrets.length) {
+    bad(`secret list does not show: ${missingSecrets.join(", ")} (it lists: ${listed.join(", ") || "nothing"})`);
+    process.exit(1);
+  }
+  ok(`${want.length} secrets are set on ${workerName} (values not shown)`);
 
   head("Sign in (one browser login per account)");
   for (const c of clients) {
