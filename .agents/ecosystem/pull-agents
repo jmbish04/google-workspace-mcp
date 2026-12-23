@@ -227,8 +227,9 @@ render_block() {
   printf '`scripts/run.sh` is the verbose step runner: source it and put every step through\n'
   printf '`run`, so a script that fails on its first line says so instead of reading as a\n'
   printf 'success. `bash scripts/run.sh --self-check` proves its own checks can fail.\n\n'
-  printf 'Work is tracked in **colby-maestro** (`https://colby-maestro.hacolby.workers.dev/mcp`,\n'
-  printf 'bearer `$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never\n'
+  printf 'Work is tracked in **colby-maestro** (`https://maestro.hacolby.app/mcp`; on the LAN\n'
+  printf 'or with the tunnel down, `http://192.168.1.61/mcp`; bearer\n'
+  printf '`$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never\n'
   printf 'in colby-ecosystem, which only stores config. Refresh this block with\n'
   printf '`%s/pull-agents`.\n\n' "$DEST_REL"
   printf 'Before a step these briefings do not plainly cover — a credential, a host, a database, a deploy, a backup — search **playbooks** on colby-maestro first, on a half-remembered fragment rather than a title, and say in the worklog what you found; write one when you had to work something out that nobody had written down (`%s/AGENTS.md`, "Write down what you worked out").\n' "$DEST_REL"

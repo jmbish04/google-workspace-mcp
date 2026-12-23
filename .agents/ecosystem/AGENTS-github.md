@@ -146,18 +146,18 @@ Woodpecker status is the evidence that the repo is activated.
 enable the repo, so a PR opened before that has no run until the next push to its
 branch. Measured 2026-11-28 on podcast-pipeline-lxc PR 49: "No pipelines have been
 started yet" until an empty commit, then pipeline #1 ran green in 8 seconds.
-## GitHub Actions routing: 3 tiers, one `runs-on` form
+## GitHub Actions routing: hosted only, one `runs-on` form
 
 This governs the Actions workflows that remain (above: new CI is Woodpecker).
-Every workflow job picks its runner through a repo variable and falls back to a
-GitHub-hosted runner. A failover daemon on Proxmox flips the variable when a tier
-degrades (`AGENTS-proxmox.md` → "GitHub Actions runners").
+Every workflow job runs on GitHub-hosted `ubuntu-latest`. **The Proxmox self-hosted
+tiers were retired on 2026-12-09** (`AGENTS-proxmox.md` → "GitHub Actions runners"):
+`CI_RUNNER` and `AGENTS_SYNC_RUNNER` were deleted from every repo, so the guarded form
+below resolves to `ubuntu-latest` everywhere.
 
 | Tier | Runs on | When |
 | --- | --- | --- |
-| 1 (default) | GitHub-hosted `ubuntu-latest` | `CI_RUNNER` / `AGENTS_SYNC_RUNNER` unset, empty, or anything that is not a JSON array |
-| 2 | `github-actions-1` (lxc/135, `192.168.1.197:8791`) | variable set to `["self-hosted","Linux","X64","proxmox-actions"]` |
-| 3 | `github-actions-2` (lxc/139, `192.168.1.208:8791`) | lxc/135 overflow or down; the two hosts forward to each other |
+| 1 (only) | GitHub-hosted `ubuntu-latest` | always: no repo sets `CI_RUNNER` / `AGENTS_SYNC_RUNNER` any more |
+| ~~2, 3~~ | ~~`github-actions-1` lxc/135, `github-actions-2` lxc/139~~ | retired 2026-12-09; do not set the variables again |
 
 **Every job uses this form, with `ubuntu-latest` as the fallback:**
 
@@ -171,8 +171,7 @@ runs-on: ${{ startsWith(vars.CI_RUNNER, '[') && endsWith(vars.CI_RUNNER, ']') &&
 GitHub's hosted runners are now billed heavily per minute, so hosted is the correctness
 fallback — not the free default it reads as. Avoid GitHub Actions wherever the work can
 run elsewhere. Heavy or long jobs — builds, test matrices, data or migration jobs,
-anything that runs for minutes — go to a self-hosted runner (Tiers 2 and 3 above), to
-Woodpecker, or to the local machine. A workflow that must stay on hosted stays short:
+anything that runs for minutes — go to Woodpecker or to the local machine. A workflow that must stay on hosted stays short:
 check out, one quick step, done. For CI specifically this cost is the reason behind the
 Woodpecker-default migration (peer PR #191) — reference it, do not duplicate its
 mechanism here. **This supersedes** the earlier line that hosted is the raised-budget
@@ -180,8 +179,9 @@ default (Justin, 2026-11-02); hosted still works, it is just no longer cheap.
 
 **The brackets are checked before `fromJSON` is reached, and that is the whole point.**
 GitHub's cloud runners are the default, whatever the variable holds — the correctness
-fallback, kept cheap by keeping hosted workflows short (the cost rule above). Only one
-value sends a job to Proxmox: a JSON array of that repo's runner labels.
+fallback, kept cheap by keeping hosted workflows short (the cost rule above). The form
+stays because existing workflows carry it and it is harmless: with the variable unset
+it always lands on hosted.
 
 The shape this replaced was `vars.CI_RUNNER && fromJSON(vars.CI_RUNNER) || 'ubuntu-latest'`.
 It fell back to hosted for unset and empty, and for nothing else — measured against
@@ -216,9 +216,8 @@ single-line version printed `all assertions passed` while job two still carried 
 the test exists to reject.
 
 **Never hardcode `runs-on: self-hosted` or `[self-hosted, Linux, X64, proxmox-actions]`.**
-A hardcoded label traps the repo on the Proxmox runners while Tier 1 is the live
-default, and it queues forever in a repo with no runner (a queued job is invisible;
-a failed one is not).
+No runner carries those labels any more, so a hardcoded label queues forever in every
+repo (a queued job is invisible; a failed one is not).
 
 This is enforced, not just written down:
 

@@ -32,7 +32,7 @@ Read this file, then load every topic file whose condition is true. Load them
 | **Task tracking, proposals, or several agents on one problem** — claiming work, worklogs, rooms, filing a lesson learned | **`~/AGENTS-maestro.md`** |
 | **Python** — a script, a CLI, a FastAPI service, anything with a venv | **`~/AGENTS-python.md`** |
 | **This Mac itself** — a LaunchAgent, a background service, LAN connectivity | **`~/AGENTS-macos.md`** |
-| **The Proxmox hypervisor** — **creating an LXC or a VM, or choosing where its disk lives**, a guest's config or notes, the Proxmox API, a certificate on the node, cron on the host, or getting into a guest you cannot log into | **`~/AGENTS-proxmox.md`** — read its **"Storage — never put a guest on the system SSD"** section BEFORE you create a guest or pass a `--storage`. The system disk is a 232.9 GB NVMe at 91.09% full; guest data belongs on `vg_sdc`. |
+| **The Proxmox hypervisor** — **creating an LXC or a VM, or choosing where its disk lives**, a guest's config or notes, the Proxmox API, a certificate on the node, cron on the host, or getting into a guest you cannot log into | **`~/AGENTS-proxmox.md`** — read its **"Storage — never put a guest on the system SSD"** section BEFORE you create a guest or pass a `--storage`. The system disk is a 232.9 GB NVMe at 91.09% full; guest data belongs on `vg_sdc`, or on the USB SSD `nvme_usb` for heavy random I/O. |
 
 A Worker with a UI is both: load the Cloudflare file *and* the frontend file. An
 AI-powered Worker is both. "Both" is the normal case — err toward loading.
@@ -1578,13 +1578,47 @@ runs with `assign sessions`, `join`, `steer` and `stop`. The rest is the `claude
 entry, plan, room, briefing and proposal goes through it. It is pre-approved (see
 "Standing authorizations") — no prompt, no asking first.
 
+**`https://maestro.hacolby.app/llms.txt` is the rule book for Maestro. Read it before your first Maestro call, every session.**
+It ships with Maestro, so it changes the moment Maestro changes. This chapter does not
+restate its rules; where the two disagree, `llms.txt` wins. Claude Code gets it
+injected at session start; Codex, Gemini, opencode and Factory must fetch it.
+On the LAN, or when the tunnel is down, the same file is at `http://192.168.1.61/llms.txt`.
+
+Two rules hold even when `llms.txt` cannot be fetched:
+
+1. **Issues, not tasks.** "Task" is retired: `/api/tasks` answers 410. Never call one a task.
+2. **Only the colby-maestro agent changes Maestro.** That is a session whose working
+   directory is the `colby-maestro` repo (`/Volumes/Projects/workers/colby-maestro`) or a
+   worktree of it. Every other agent never edits that repo, deploys it, restarts its
+   services, or touches LXC 145. It does not offer to, either. It writes the
+   colby-maestro agent a prompt instead.
+
+### When Maestro is offline
+
+`https://maestro.hacolby.app` and `http://192.168.1.61` both fail (no answer, 5xx, or the
+injected `llms.txt` says the fetch failed). Then:
+
+1. **Measure both hosts:** `curl -sS -m 8 -o /dev/null -w '%{http_code}\n' <host>/api/ping`.
+   Quote the exact error.
+2. **On this Mac or the LAN, check Proxmox read-only:** `ssh Proxmox 'pct status 145; pct exec 145 -- systemctl --failed --no-pager; pct exec 145 -- journalctl -p err -n 50 --no-pager'`,
+   plus `pvesm status` and `free -m` on the host. Read only; change nothing.
+3. **Write a prompt for the colby-maestro agent** in one fenced block. It holds: what you
+   were doing and the issue it was for; each failed call and its exact error; what you
+   checked on Proxmox and what each check returned; what you think needs fixing; and your
+   own address, the output of `~/.claude/scripts/session-sig`. End it with: "When Maestro
+   is back, run `ListAgents` and `SendMessage` every session that sent you an outage
+   prompt (their addresses are in each prompt) to say Maestro is back online."
+4. **Pause.** End your turn with the prompt and one line: "Maestro is down. Paste this into
+   the colby-maestro session; I will wait." Do no Maestro-dependent work until the user
+   or the colby-maestro agent says Maestro is back. Then record what was deferred.
+
 | | |
 |---|---|
 | **Read this first** | `https://maestro.hacolby.app/llms.txt` |
 | **MCP endpoint** | `https://maestro.hacolby.app/mcp` |
 | **Auth** | `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` |
 | **OpenAPI** (the HTTP fallback) | `https://maestro.hacolby.app/openapi.json` |
-| **If on LAN or tunnel is down** | `http://192.168.1.61` (LXC 145 direct LAN API; the Cloudflare Worker `colby-maestro.hacolby.workers.dev` is **PAUSED / OFF** due to isolate memory & cost — never deploy to it or fall back to it) |
+| **If on LAN or tunnel is down** | `http://192.168.1.61` (LXC 145 direct LAN API). `colby-maestro.hacolby.workers.dev` answers 404 on every route (measured 2026-12-21) — never fall back to it or deploy to it |
 
 **Prefer the tunnel, `https://maestro.hacolby.app` (with LAN `http://192.168.1.61` as fallback).**
 Colby Maestro is hosted locally on Proxmox LXC 145 (`192.168.1.61`), not on
@@ -1627,8 +1661,8 @@ with **314 paths**, the same count as the Worker's own `/openapi.json`.
 
 | Door | Where it goes | Use it for |
 |---|---|---|
-| `mcp__colby-maestro__*` (`search` / `execute`) | the Worker's `/mcp` — `~/.config/colby-mcp/servers.json` maps `colby-maestro` to `https://colby-maestro.hacolby.workers.dev/mcp` through `mcp-remote` | **everything an agent tracks** |
-| Plain HTTP, same paths + `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` | the Worker | the one fallback, when no code-mode server answers `Colby Maestro API` |
+| `mcp__colby-maestro__*` (`search` / `execute`) | `https://maestro.hacolby.app/mcp` — `~/.config/colby-mcp/servers.json` maps `colby-maestro` there | **everything an agent tracks** |
+| Plain HTTP, same paths + `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` | `https://maestro.hacolby.app` | the one fallback, when no code-mode server answers `Colby Maestro API` |
 | `colby-maestro` CLI (`~/.local/bin/colby-maestro`) | the Worker's REST API (`DEFAULT_WORKER_BASE_URL` in `local_ai_orchestrator/shared/worker_api.py`) | the operator surface a human drives. Not an agent's tracking door |
 | `maestro-issue` (the plugin's CLI) | the Worker's REST API, plus plugin-local state (`plugins/colby-maestro/lib/colby_maestro/http.py` in jmbish04/colby-maestro) | plugin-local jobs with no Worker route: `upload-replay`, `ding classify`. Never status, worklog or linking |
 
@@ -1676,7 +1710,7 @@ different jobs and neither does the other's:
 
 | System | What it is | What it is NOT |
 |---|---|---|
-| **colby-maestro** — `colby-maestro.hacolby.workers.dev` | the **control plane**: issues, claims, status, worklogs, plans, rooms, briefings, proposals | not a place to keep config or instruction files |
+| **colby-maestro** — `maestro.hacolby.app` | the **control plane**: issues, claims, status, worklogs, plans, rooms, briefings, proposals | not a place to keep config or instruction files |
 | **colby-ecosystem** — `github.com/jmbish04/colby-ecosystem` | the **config store**: the machine-wide `AGENTS*.md` briefings, agent skills, templates, sample code, decision records | **not an issue tracker.** Never record work, status, a claim or a worklog here, and never open an issue here in place of a maestro issue |
 
 Filing a PROPOSAL (see "End of session") does not break that rule: it creates a
@@ -1706,8 +1740,8 @@ Justin to fix it:
     https://maestro.hacolby.app/openapi.json
 
 Call it with `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)`
-against `https://maestro.hacolby.app` — or the Worker at
-`https://colby-maestro.hacolby.workers.dev` if the tunnel is down.
+against `https://maestro.hacolby.app` — or `http://192.168.1.61` on the LAN
+if the tunnel is down. Never the old Worker host: it answers 404.
 
 **Four things `POST /api/issues` refuses, whichever door you use:**
 
