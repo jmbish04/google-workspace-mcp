@@ -59,3 +59,11 @@ describe("extractAttachmentParts + keepableAttachments", () => {
     });
   });
 });
+
+describe("extractAttachmentParts inline data", () => {
+  it("leaves files without an attachmentId out unless asked, because other callers fetch by id", () => {
+    const payload = { parts: [{ partId: "1", filename: "a.csv", mimeType: "text/csv", body: { data: "YQ", size: 1 } }] };
+    expect(extractAttachmentParts(payload)).toEqual([]);
+    expect(extractAttachmentParts(payload, { includeInlineData: true })).toMatchObject([{ filename: "a.csv", data: "YQ" }]);
+  });
+});

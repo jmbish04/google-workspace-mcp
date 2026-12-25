@@ -106,3 +106,62 @@ export function extractChatText(body: unknown): string {
     (typeof b === "string" ? b : "")
   );
 }
+
+export interface GuardianUsage {
+  provider: string;
+  model: string;
+  tokensOut?: number;
+  costUsd: number;
+  /** Shown in core-guardian's trace log. Never put file names or user data here. */
+  taskDescription: string;
+}
+
+/**
+ * Record AI usage that did not run through core-guardian, under this Worker's
+ * project. Uses the GUARDIAN_HTTP service binding: a workers.dev fetch between
+ * two Workers on one account fails with Cloudflare error 1042. Best-effort:
+ * a failure is logged and never thrown, so it cannot break the caller's work.
+ *
+ * @param env Worker env
+ * @param usage provider, model, tokens, cost and a description
+ * @returns true when core-guardian accepted the record
+ * @example await registerGuardianUsage(env, { provider: "workers-ai", model: "toMarkdown", costUsd: 0, taskDescription: "…" })
+ */
+export async function registerGuardianUsage(env: Env, usage: GuardianUsage): Promise<boolean> {
+  try {
+    const guardian = (env as unknown as { GUARDIAN_HTTP?: { fetch: typeof fetch } }).GUARDIAN_HTTP;
+    if (!guardian) throw new Error("GUARDIAN_HTTP binding is missing");
+    const token = await getWorkerApiKey(env);
+    if (!token) throw new Error("WORKER_API_KEY is missing");
+    const res = await guardian.fetch(`${DEFAULT_BASE_URL}/api/guardian/usage/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ worker: guardianConfig(env).project ?? DEFAULT_PROJECT, requests: 1, ...usage }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return true;
+  } catch (err) {
+    console.error("[guardian] usage not recorded:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * {@link registerGuardianUsage} in the background, so a slow core-guardian never
+ * delays the caller. The runtime keeps the request alive until the record is sent.
+ * Outside workerd (tests) there is no `waitUntil`, so it waits instead.
+ *
+ * @param env Worker env
+ * @param usage provider, model, tokens, cost and a description
+ * @example await recordGuardianUsageInBackground(env, usage)
+ */
+export async function recordGuardianUsageInBackground(env: Env, usage: GuardianUsage): Promise<void> {
+  const sending = registerGuardianUsage(env, usage); // never rejects
+  try {
+    const { waitUntil } = await import("cloudflare:workers");
+    waitUntil(sending);
+  } catch {
+    await sending;
+  }
+}

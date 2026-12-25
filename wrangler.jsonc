@@ -110,6 +110,11 @@
     // another in the same account fails with error 1042. Used for /v1/embeddings.
     { "binding": "GUARDIAN_HTTP", "service": "core-guardian" },
   ],
+  // Cloudflare VPC Service binding to LXC 156 gws-ingest (192.168.1.234:8765)
+  // over the proxmox tunnel (74451ffa-0481-4f01-8fbc-9149214c714e).
+  "vpc_services": [
+    { "binding": "GWS_INGEST", "service_id": "01a27297-5523-7610-b3ed-328e6a823722" },
+  ],
   "vars": {
     // Optional verified destination for message.forward() in the email handler.
     // Empty string = forwarding disabled (the message is stored in D1 only).

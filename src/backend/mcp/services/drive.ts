@@ -1,3 +1,5 @@
+import { convertibleMime, toMarkdown } from "@/backend/lib/to-markdown";
+
 import { googleFetch, googleJson } from "../googleClient";
 
 export type DriveFile = {
@@ -49,6 +51,9 @@ export type DriveNode = {
   /** True when this file itself was trashed (vs inheriting trash from a parent). */
   explicitlyTrashed?: boolean;
 };
+
+/** Largest PDF/Office file {@link DriveService.readContent} converts (isolate memory). */
+const MAX_CONVERT_BYTES = 25 * 1024 * 1024;
 
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
 
@@ -384,13 +389,22 @@ export class DriveService {
     return { content: await res.text() };
   }
 
+  /**
+   * Read a Drive file as text. Google-native files are exported; PDF, Office,
+   * OpenDocument and Numbers files are converted to Markdown (`convertedFrom`
+   * holds the original type); anything else is returned as raw text.
+   *
+   * @param fileId - Drive file id
+   * @returns the text, its MIME type, and how it was produced
+   * @throws when a document is too large, damaged, or has no text layer
+   */
   async readContent(
     fileId: string,
-  ): Promise<{ content: string; mimeType: string; exported: boolean }> {
-    const meta = await googleJson<{ mimeType: string; name: string }>(
+  ): Promise<{ content: string; mimeType: string; exported: boolean; convertedFrom?: string }> {
+    const meta = await googleJson<{ mimeType: string; name: string; size?: string }>(
       this.env,
       this.sub,
-      `${BASE}/files/${fileId}?fields=mimeType,name`,
+      `${BASE}/files/${fileId}?fields=mimeType,name,size`,
     );
     if (meta.mimeType.startsWith("application/vnd.google-apps.")) {
       const exportMime = EXPORT_MIME[meta.mimeType] ?? "text/plain";
@@ -400,6 +414,19 @@ export class DriveService {
         `${BASE}/files/${fileId}/export?mimeType=${encodeURIComponent(exportMime)}`,
       );
       return { content: await res.text(), mimeType: exportMime, exported: true };
+    }
+    if (convertibleMime(meta.mimeType, meta.name)) {
+      if (Number(meta.size ?? 0) > MAX_CONVERT_BYTES) {
+        throw new Error(`${meta.name} is too large to convert (${meta.size} bytes; max ${MAX_CONVERT_BYTES}).`);
+      }
+      const bytes = await this.downloadBytes(fileId);
+      const content = await toMarkdown(this.env, { bytes, mimeType: meta.mimeType, filename: meta.name });
+      if (content === null) {
+        throw new Error(
+          `${meta.name} has no text layer (probably a scan). Use drive_download_base64 to get the original file.`,
+        );
+      }
+      return { content, mimeType: "text/markdown", exported: false, convertedFrom: meta.mimeType };
     }
     const res = await googleFetch(this.env, this.sub, `${BASE}/files/${fileId}?alt=media`);
     return { content: await res.text(), mimeType: meta.mimeType, exported: false };

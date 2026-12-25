@@ -89,6 +89,36 @@ describe("DriveService.readContent", () => {
     expect(out.mimeType).toBe("text/plain");
     expect(out.content).toBe("raw bytes");
   });
+
+  const pdfFetch = (size: string) => async (url: any) =>
+    String(url).includes("alt=media")
+      ? new Response("%PDF-raw", { status: 200 })
+      : new Response(JSON.stringify({ mimeType: "application/pdf", name: "bid.pdf", size }), { status: 200 });
+  const envWith = (data: string) => ({ AI: { toMarkdown: async () => ({ format: "markdown", data }) } }) as any;
+
+  it("converts a PDF to markdown instead of returning its raw bytes", async () => {
+    fetchSpy.mockImplementation(pdfFetch("8"));
+    const out = await new DriveService(envWith("# bid.pdf\n\nTotal 4521"), "s1").readContent("f3");
+    expect(out).toEqual({
+      content: "# bid.pdf\n\nTotal 4521",
+      mimeType: "text/markdown",
+      exported: false,
+      convertedFrom: "application/pdf",
+    });
+  });
+
+  it("says so when a PDF is a scan", async () => {
+    fetchSpy.mockImplementation(pdfFetch("8"));
+    const svc = new DriveService(envWith("# bid.pdf\n## Contents\n### Page 1\n"), "s1");
+    await expect(svc.readContent("f3")).rejects.toThrow("no text layer");
+  });
+
+  it("refuses an oversized PDF before it downloads it", async () => {
+    fetchSpy.mockClear(); // the spy keeps calls from earlier tests
+    fetchSpy.mockImplementation(pdfFetch(String(26 * 1024 * 1024)));
+    await expect(new DriveService(envWith("x"), "s1").readContent("f3")).rejects.toThrow("too large");
+    expect(fetchSpy.mock.calls.some((c: any[]) => String(c[0]).includes("alt=media"))).toBe(false);
+  });
 });
 
 describe("DriveService.listRecent", () => {

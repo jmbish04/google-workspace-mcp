@@ -7,7 +7,12 @@ actions merge, a later rule never turns an earlier `True` off.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 from typing import Any
+
+from .drive import extract_drive_id
+
+log = logging.getLogger("gws_ingest.rules")
 
 
 @dataclass
@@ -65,3 +70,81 @@ def decide(rules: list[dict[str, Any]], f: MailFacts) -> Decision:
         d.project_key = d.project_key or a.get("projectKey")
         d.add_labels += [x for x in a.get("addLabels", []) if x not in d.add_labels]
     return d
+
+
+@dataclass
+class DriveRuleTarget:
+    rule_id: int
+    folder_ids: list[str] = field(default_factory=list)
+    file_ids: list[str] = field(default_factory=list)
+    project_key: str = "google-workspace-mcp"
+    maestro_issue_id: int | None = None
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if isinstance(val, str):
+        return [val] if val.strip() else []
+    if isinstance(val, list):
+        return [str(v) for v in val if isinstance(v, str) and v.strip()]
+    return []
+
+
+def _safe_extract_ids(raw_values: list[str], rule_id: Any, kind: str) -> list[str]:
+    out: list[str] = []
+    for raw in raw_values:
+        try:
+            out.append(extract_drive_id(raw))
+        except ValueError as e:
+            log.warning("skipping malformed %s ref in drive rule %s (%r): %s", kind, rule_id, raw[:80], e)
+    return out
+
+
+def _safe_int(val: Any, rule_id: Any, field_name: str) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (ValueError, TypeError) as e:
+        log.warning("ignoring invalid %s in drive rule %s (%r): %s", field_name, rule_id, val, e)
+        return None
+
+
+def drive_rules_for_account(
+    rules: list[dict[str, Any]], account: str, *, is_primary: bool = True,
+) -> list[DriveRuleTarget]:
+    """Extract enabled `target == 'drive'` rules applicable to `account` in priority order.
+
+    Unscoped rules (no `account`/`accounts` condition) only run when `is_primary=True` so
+    multi-account polling does not enqueue duplicate pulls for every configured account."""
+    targets: list[DriveRuleTarget] = []
+    acc_lower = account.lower()
+    ordered = sorted(
+        (r for r in rules if r.get("enabled", True) and r.get("target") == "drive"),
+        key=lambda r: (r.get("priority", 100), r.get("id", 0)),
+    )
+    for r in ordered:
+        rid = r.get("id")
+        cond = r.get("conditions") or {}
+        acc_filter = _as_str_list(cond.get("account")) + _as_str_list(cond.get("accounts"))
+        if acc_filter:
+            if acc_lower not in {a.lower() for a in acc_filter}:
+                continue
+        elif not is_primary:
+            continue
+        raw_folders = _as_str_list(cond.get("folderId")) + _as_str_list(cond.get("folderIds")) + _as_str_list(cond.get("folders"))
+        raw_files = _as_str_list(cond.get("fileId")) + _as_str_list(cond.get("fileIds")) + _as_str_list(cond.get("files"))
+        folder_ids = _safe_extract_ids(raw_folders, rid, "folder")
+        file_ids = _safe_extract_ids(raw_files, rid, "file")
+        if not folder_ids and not file_ids:
+            continue
+        act = r.get("actions") or {}
+        targets.append(
+            DriveRuleTarget(
+                rule_id=rid,
+                folder_ids=folder_ids,
+                file_ids=file_ids,
+                project_key=str(act.get("projectKey") or "google-workspace-mcp"),
+                maestro_issue_id=_safe_int(act.get("maestroIssueId"), rid, "maestroIssueId"),
+            )
+        )
+    return targets

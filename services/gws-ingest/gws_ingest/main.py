@@ -23,25 +23,29 @@ WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
 def drain(conn, s: Settings, w: WorkerClient, max_rounds: int = 1000) -> dict[str, int]:
     done = failed = 0
     for _ in range(max_rounds):
-        batch = store.claim(conn, WORKER_ID)
+        batch = store.claim(conn, WORKER_ID, kinds=tuple(jobs.HANDLERS.keys()))
         if not batch:
             break
         for job in batch:
             try:
                 jobs.run_job(conn, s, job, worker=w)
-                store.finish(conn, job["id"], None)
+                error = None
                 done += 1
             except Exception as e:
                 log.warning("job %s (%s) failed: %s", job["id"], job["kind"], e)
-                store.finish(conn, job["id"], f"{type(e).__name__}: {e}", attempts=job["attempts"])
+                error = f"{type(e).__name__}: {e}"
                 failed += 1
+            if not store.finish(conn, job["id"], error, attempts=job["attempts"], worker_id=WORKER_ID):
+                log.warning("job %s (%s): lease lost, result not recorded", job["id"], job["kind"])
     return {"done": done, "failed": failed}
 
 
 def poll_all(s: Settings, w: WorkerClient) -> list[dict]:
+    if not s.accounts:
+        return []
     conn = store.connect(s.pg_dsn)
     try:
-        return [{"account": a, **poll_account(conn, s, w, a)} for a in s.accounts]
+        return [{"account": a, **poll_account(conn, s, w, a, is_primary=(i == 0))} for i, a in enumerate(s.accounts)]
     finally:
         conn.close()
 

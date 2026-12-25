@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 
-import { extractChatText, guardianRun } from "../guardian-ai";
+import { extractChatText, guardianRun, registerGuardianUsage } from "../guardian-ai";
 
 describe("extractChatText", () => {
   it("reads OpenAI-compatible responses", () => {
@@ -41,5 +41,34 @@ describe("guardianRun", () => {
     const [url, init] = spy.mock.calls[0];
     expect(String(url)).toContain("/api/ai-router/run");
     expect((init as RequestInit).headers).toMatchObject({ authorization: "Bearer tok" });
+  });
+});
+
+describe("registerGuardianUsage", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const usage = { provider: "workers-ai", model: "toMarkdown", costUsd: 0, taskDescription: "t" };
+
+  it("records under this project through the binding, never workers.dev fetch", async () => {
+    const publicFetch = vi.spyOn(globalThis, "fetch");
+    const bound = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}", { status: 200 }));
+    const env = { WORKER_API_KEY: "tok", GUARDIAN_HTTP: { fetch: bound } } as any;
+    expect(await registerGuardianUsage(env, usage)).toBe(true);
+    const [url, init] = bound.mock.calls[0];
+    expect(url).toContain("/api/guardian/usage/register");
+    expect(init.headers).toMatchObject({ authorization: "Bearer tok" });
+    expect(JSON.parse(String(init.body))).toEqual({ worker: "google-workspace-mcp", requests: 1, ...usage });
+    expect(publicFetch).not.toHaveBeenCalled();
+  });
+
+  it("reports and logs a refused record instead of throwing", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const env = {
+      WORKER_API_KEY: "tok",
+      GUARDIAN_HTTP: { fetch: async () => new Response("nope", { status: 401 }) },
+    } as any;
+    expect(await registerGuardianUsage(env, usage)).toBe(false);
+    expect(await registerGuardianUsage({} as any, usage)).toBe(false);
+    expect(String(log.mock.calls[0][1])).toContain("401");
+    expect(log).toHaveBeenCalledTimes(2);
   });
 });
