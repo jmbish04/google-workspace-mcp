@@ -9,14 +9,12 @@
 
 # Where it lives now
 
-**Colby Maestro is a Cloudflare Worker.** The REST API, the MCP server and the
-operator console are all hosted on it. **The primary front door is the tunnel
-`maestro.hacolby.app`** — a Cloudflare tunnel to the colby-maestro app running
-locally, faster than the Worker and clear of its `exceeded Worker memory` error.
-It serves the same surface — `/llms.txt`, `/mcp`, `/openapi.json`, `/api/*`, plus
+**Colby Maestro runs on Proxmox LXC 145 (`192.168.1.61`), not on Cloudflare
+Workers.** The REST API, the MCP server and the operator console are all hosted
+there. **The front door is the tunnel `maestro.hacolby.app`.** It serves the surface — `/llms.txt`, `/mcp`, `/openapi.json`, `/api/*`, plus
 `/overview` and `/docs/agents` (all 200 on the tunnel, re-checked 2026-11-28) —
-under the same `WORKER_API_KEY` bearer, and the Worker is the fallback when it is
-down.
+under the same `WORKER_API_KEY` bearer. On the LAN, or when the tunnel is down,
+use `http://192.168.1.61`. `colby-maestro.hacolby.workers.dev` answers 404 on every route (measured 2026-12-21) — never fall back to it or deploy to it.
 **The database is Postgres, not D1** —
 `maestro` on LXC 109, reached through Hyperdrive; the D1 binding was removed on
 2026-09-26, and `drizzle/*.sql` at the top level are its retired migrations.
@@ -29,7 +27,7 @@ Schema work therefore means `backend/db/schemas/**` (pgTable) and `drizzle/pg`:
 | **Agent guide (canonical)** | `https://maestro.hacolby.app/docs/agents` |
 | MCP endpoint | `https://maestro.hacolby.app/mcp` |
 | API contract | `https://maestro.hacolby.app/openapi.json` |
-| **Fallback host** | `https://colby-maestro.hacolby.workers.dev` — the Worker serves every route above under the same auth when the tunnel is down |
+| **Fallback host** | `http://192.168.1.61` (LAN, LXC 145) — same routes, same auth. Not the old Worker host: it answers 404 |
 | Liveness | `/api/ping` (**unauthenticated**), `/health` (dependency checks) |
 | Raw token telemetry | `https://agents.hacolby.app/api/submit/token-usage` — a FastAPI service on LXC 109, not the Worker. The plugin's `TokenUsage` hook posts to it; you do not call it by hand |
 | Source | `/Volumes/Projects/workers/colby-maestro` |
@@ -189,7 +187,7 @@ and do not ask Justin to restart anything:
 
 ```bash
 K=$(tokens show WORKER_API_KEY --value-only)
-B=https://maestro.hacolby.app   # Worker fallback: https://colby-maestro.hacolby.workers.dev
+B=https://maestro.hacolby.app   # LAN fallback: http://192.168.1.61
 curl -s -H "Authorization: Bearer $K" "$B/api/briefing?repo_path=$PWD"
 curl -s -H "Authorization: Bearer $K" "$B/api/issues?project_key=<key>"
 curl -s -X POST -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
@@ -238,9 +236,9 @@ goes stale and then misdates everything under it:
   sized yourself, plus optional `confidence` (`low` | `medium` | `high`). `N` in
   the curl above is deliberately not JSON, so a copied example fails instead of
   storing a placeholder. A replace (a body naming `task_id`) does not need one.
-- *(Fixed 2026-09-13: the unscoped `GET /api/tasks` used to 500 and now returns
-  200. Scoping with `project_key` is still cheaper, and `GET /api/briefing` is
-  still the better call for "what am I supposed to be doing".)*
+- `/api/tasks` is retired and answers 410 Gone (measured 2026-12-21). Use
+  `/api/issues?project_key=<key>`; `GET /api/briefing` is still the better call
+  for "what am I supposed to be doing".
 
 **Never coalesce an API response into a success string.** The two worklog traps
 above both reached Justin as "recorded" because the call site was
@@ -320,7 +318,7 @@ not have — `mcp__colby-maestro__*` looks like the obvious name and is the wron
 server. Check:
 
 ```bash
-K=$(tokens show WORKER_API_KEY --value-only); B=https://maestro.hacolby.app   # Worker fallback: https://colby-maestro.hacolby.workers.dev
+K=$(tokens show WORKER_API_KEY --value-only); B=https://maestro.hacolby.app   # LAN fallback: http://192.168.1.61
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $K" "$B/api/issues/<issue_id>"
 ```
 
@@ -728,11 +726,13 @@ Do not block, and do not silently skip tracking:
    search" above. Most "unreachable" reports are this step skipped.
 1. `curl -s -o /dev/null -w '%{http_code}' https://maestro.hacolby.app/api/ping`
    — unauthenticated, so a non-200 here is the host, not your credential. If the
-   tunnel is down, probe the Worker fallback:
-   `curl -s -o /dev/null -w '%{http_code}' https://colby-maestro.hacolby.workers.dev/api/ping`.
+   tunnel is down or you are on the LAN, probe LXC 145 directly:
+   `curl -s -o /dev/null -w '%{http_code}' http://192.168.1.61/api/ping`.
+   (`colby-maestro.hacolby.workers.dev` answers 404 on every route (measured 2026-12-21) — never fall back to it or deploy to it.)
 2. If either host is up and MCP is genuinely not, use REST against it (above) —
-   the tunnel `maestro.hacolby.app` first, the Worker as fallback.
-3. If both are down, keep working and **write the task and worklog entries as
+   the tunnel `https://maestro.hacolby.app` first, LXC 145 `http://192.168.1.61`
+   on the LAN / as fallback.
+3. If both are down, keep working and **write the issue and worklog entries as
    soon as it is back**. Say in your final message that tracking was deferred and
    why — a session whose work never appears in the tracker is invisible to
    everyone else.

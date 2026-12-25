@@ -32,7 +32,7 @@ Read this file, then load every topic file whose condition is true. Load them
 | **Task tracking, proposals, or several agents on one problem** — claiming work, worklogs, rooms, filing a lesson learned | **`~/AGENTS-maestro.md`** |
 | **Python** — a script, a CLI, a FastAPI service, anything with a venv | **`~/AGENTS-python.md`** |
 | **This Mac itself** — a LaunchAgent, a background service, LAN connectivity | **`~/AGENTS-macos.md`** |
-| **The Proxmox hypervisor** — **creating an LXC or a VM, or choosing where its disk lives**, a guest's config or notes, the Proxmox API, a certificate on the node, cron on the host, or getting into a guest you cannot log into | **`~/AGENTS-proxmox.md`** — read its **"Storage — never put a guest on the system SSD"** section BEFORE you create a guest or pass a `--storage`. The system disk is a 232.9 GB NVMe at 91.09% full; guest data belongs on `vg_sdc`. |
+| **The Proxmox hypervisor** — **creating an LXC or a VM, or choosing where its disk lives**, a guest's config or notes, the Proxmox API, a certificate on the node, cron on the host, or getting into a guest you cannot log into | **`~/AGENTS-proxmox.md`** — read its **"Storage — never put a guest on the system SSD"** section BEFORE you create a guest or pass a `--storage`. The system disk is a 232.9 GB NVMe at 91.09% full; guest data belongs on `vg_sdc`, or on the USB SSD `nvme_usb` for heavy random I/O. |
 
 A Worker with a UI is both: load the Cloudflare file *and* the frontend file. An
 AI-powered Worker is both. "Both" is the normal case — err toward loading.
@@ -93,6 +93,31 @@ and, for anything that calls a model, **`~/AGENTS-ai.md`**.
    - **Read-only, deploying, or verifying** → stay in the shared checkout. A
      worktree needs its own `node_modules` (core-guardian's is ~933MB), so do not
      pay that for a session that never installs deps.
+
+   **Remove your worktree once its work is merged.** A worktree is scaffolding
+   for one change, not a home. Each one carries a full checkout and often its own
+   `node_modules`, and nothing removes them for you. Counted 2026-12-24: 527
+   worktrees under `/Volumes/Projects/*/.claude/worktrees/` and one level below.
+   When your PR is merged, before you end the session:
+
+   1. Check it merged: `gh pr view <n> --json state` says `MERGED`. Open, closed
+      unmerged, or no PR at all means keep the worktree.
+   2. Check nothing is left behind: `git status --short` is empty and
+      `git log @{u}..` prints nothing. Anything there is work only this tree
+      holds, so stop and say so instead of removing it.
+   3. Remove it: `ExitWorktree` with remove, or from the main checkout
+      `git worktree remove <path>`, then delete the branch. A squash merge makes
+      `git branch -d` refuse; `-D` is right only after step 1 said `MERGED`.
+
+   Never `--force` a removal, and never remove a worktree another session
+   created or is still in: it holds their uncommitted work, which is the exact
+   loss this rule exists to prevent.
+
+   A daily sweep backs this up on this Mac: `launchd/com.colby.worktree-sweep.plist`
+   runs `scripts/sweep-worktrees` in colby-ecosystem at 04:30. It removes only a
+   worktree whose PR merged at least 24 hours ago, with nothing changed, untracked,
+   unpushed or ignored-but-precious in it. It is the net, not the rule: remove your
+   own worktree when your PR merges. Its log is `~/.cache/worktree-sweep.log`.
 
    **Why this is a hard rule, not a preference.** Several sessions routinely share
    one checkout. `git reset --hard`, `git checkout`, and `git pull` in a shared
@@ -185,9 +210,10 @@ unprofessional, and it costs one command.
 
 Three parts, none of them optional:
 
-1. **It is an MVP launch requirement.** The icon ships in the same change that
-   makes the app runnable. Not a follow-up, not a TODO, not "once the design
-   settles".
+1. **It is the first step.** Before the first page, route or component of a new app:
+   choose the mark, make it, link it, show the logo in the header. Not a follow-up,
+   not a TODO, not "once the design settles". Justin, 2026-12-15: "first thing it
+   does is make sure that there's a logo and a favicon set on the app".
 2. **Retrofit on sight.** Working in an app that has no icon or no favicon? Make
    one now, in that session, whatever else you were sent in for. The one
    exception is an app that already has real branding: use that, never a second
@@ -203,6 +229,15 @@ placeholder, and never another project's `public/` copied in. The mark says what
 the app *does*: a budget guardian gets a shield, a job scout binoculars. Two
 letters on a square identify nothing and look the same across the fleet.
 
+**This is checked, not only asked for.** `node scripts/make-favicon.mjs --check` exits 1
+and names the fault: no icon, the framework's own icon, an icon made for another app,
+initials, an icon link that points at localhost, a logo that no page shows. 3 places ask it:
+
+- The app template's `build`. A new app does not build or deploy until it has its own mark.
+- `claude/hooks/ui_review_gate.py`. It refuses every UI edit in an app with a fault, except
+  the edits that put the icon in place.
+- `pull-agents`, in every frontend repo. It warns on the pull request.
+
 ## Making one
 
 **A web app or a Worker:** `node scripts/make-favicon.mjs --search "<words that
@@ -211,10 +246,10 @@ describe it>"`, then `--icon <lucide-name>`. It writes the whole set —
 `apple-touch-icon.png`, `logo.svg`, `og.png` — and derives the tile colour from
 the app's name, so two apps that both picked `database` still look different.
 Where each file must be wired, and how to verify it against the deployed URL:
-"Every Worker ships an icon" in `~/AGENTS-cloudflare-workers.md`. The canonical
-copy of the script is `site/scripts/make-favicon.mjs` in colby-ecosystem. It
-imports node builtins only, so copy it into a repo that lacks it rather than
-writing a second one.
+"Every Worker ships an icon" in `~/AGENTS-cloudflare-workers.md`. The
+script is `templates/scripts/make-favicon.mjs` in colby-ecosystem, and the sync puts
+it in every frontend repo. A repo that lacks it: copy that file, never write a second
+one.
 
 **When no stock pictogram fits, draw one.** If your own tools generate images,
 use them, then feed the result in with `--icon-file art/mark.svg`. `--icon-file`
@@ -288,6 +323,7 @@ and the rest follow the stack the way the chapters do:
 | `scripts/check-d1-not-inherited.mjs` | Worker repos | refuses a D1 `database_id` that belongs to another project — see below |
 | `scripts/reui.mjs` | frontend repos | pins the `@reui` registry so Pro blocks stop 401-ing |
 | `scripts/ui-guard.mjs` | frontend repos | fails the build on the frontend standard's checkable rules — see `AGENTS-frontend.md` |
+| `scripts/make-favicon.mjs` | frontend repos | makes the app's own icon and logo; `--check` refuses an app with none |
 
 **`scripts/gh.mjs` exists so you do not write another one.** Agents reach for a
 homegrown `gh.mjs` in every repo, re-solve GitHub auth badly, and lose an hour to a
@@ -377,7 +413,7 @@ All 11 machine-wide targets, every `AGENTS*.md` above plus `~/.claude/CLAUDE.md`
 are rendered from `generator/blocks/*.md` through `generator/generate.mjs` and
 `generator/targets.json` in colby-ecosystem. So a change to a briefing is a change
 to a **block**, and editing a rendered file fails the repo's own
-`briefings match their blocks` gate: `node generator/generate.mjs check` names the
+Woodpecker gate (`.woodpecker/ci.yaml`): `node generator/generate.mjs check` names the
 target `STALE` and CI goes red with no other failure. Measured twice —
 `decisions/2026-10-15-claude-pipeline-triage.md`, and again on 2026-11-02 in PR 128,
 that time by following `scripts/sync-agents`' premise that the home copy is the
@@ -1554,11 +1590,52 @@ belong in the main session. Hand them to the control plane instead of spending
 context on them — file a `docs` proposal through the maestro MCP (below). Keep
 the task status and worklog current while it runs.
 
+**An agent on claude-farm-1 or claude-farm-2 starts through `assign`, and only through
+`assign`.** A hook refuses a direct `claude -p`, `codex exec`, `agy -p` or `pi -p` there.
+From this Mac: `assign <agy|codex|claude|ollama> --host auto --cwd <dir> --issue <id>
+-p "<task>"`. `auto` uses the box whose Claude account has the most usage left; `assign host claude`
+names it, so clone there first. Leave the model and the reviewer out and core-guardian picks both. See and steer
+runs with `assign sessions`, `join`, `steer` and `stop`. The rest is the `claude-farm` skill.
+
 ## The colby-maestro MCP is the Worker connector — use it, every time
 
 **There is one colby-maestro MCP: the Worker's.** Every issue, claim, worklog
 entry, plan, room, briefing and proposal goes through it. It is pre-approved (see
 "Standing authorizations") — no prompt, no asking first.
+
+**`https://maestro.hacolby.app/llms.txt` is the rule book for Maestro. Read it before your first Maestro call, every session.**
+It ships with Maestro, so it changes the moment Maestro changes. This chapter does not
+restate its rules; where the two disagree, `llms.txt` wins. Claude Code gets it
+injected at session start; Codex, Gemini, opencode and Factory must fetch it.
+On the LAN, or when the tunnel is down, the same file is at `http://192.168.1.61/llms.txt`.
+
+Two rules hold even when `llms.txt` cannot be fetched:
+
+1. **Issues, not tasks.** "Task" is retired: `/api/tasks` answers 410. Never call one a task.
+2. **Only the colby-maestro agent changes Maestro.** That is a session whose working
+   directory is the `colby-maestro` repo (`/Volumes/Projects/workers/colby-maestro`) or a
+   worktree of it. Every other agent never edits that repo, deploys it, restarts its
+   services, or touches LXC 145. It does not offer to, either. It writes the
+   colby-maestro agent a prompt instead.
+
+### When Maestro is offline
+
+`https://maestro.hacolby.app` and `http://192.168.1.61` both fail (no answer, 5xx, or the
+injected `llms.txt` says the fetch failed). Then:
+
+1. **Measure both hosts:** `curl -sS -m 8 -o /dev/null -w '%{http_code}\n' <host>/api/ping`.
+   Quote the exact error.
+2. **On this Mac or the LAN, check Proxmox read-only:** `ssh Proxmox 'pct status 145; pct exec 145 -- systemctl --failed --no-pager; pct exec 145 -- journalctl -p err -n 50 --no-pager'`,
+   plus `pvesm status` and `free -m` on the host. Read only; change nothing.
+3. **Write a prompt for the colby-maestro agent** in one fenced block. It holds: what you
+   were doing and the issue it was for; each failed call and its exact error; what you
+   checked on Proxmox and what each check returned; what you think needs fixing; and your
+   own address, the output of `~/.claude/scripts/session-sig`. End it with: "When Maestro
+   is back, run `ListAgents` and `SendMessage` every session that sent you an outage
+   prompt (their addresses are in each prompt) to say Maestro is back online."
+4. **Pause.** End your turn with the prompt and one line: "Maestro is down. Paste this into
+   the colby-maestro session; I will wait." Do no Maestro-dependent work until the user
+   or the colby-maestro agent says Maestro is back. Then record what was deferred.
 
 | | |
 |---|---|
@@ -1566,18 +1643,15 @@ entry, plan, room, briefing and proposal goes through it. It is pre-approved (se
 | **MCP endpoint** | `https://maestro.hacolby.app/mcp` |
 | **Auth** | `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` |
 | **OpenAPI** (the HTTP fallback) | `https://maestro.hacolby.app/openapi.json` |
-| **If the tunnel is down** | the Worker at `https://colby-maestro.hacolby.workers.dev` serves the same routes under the same auth |
+| **If on LAN or tunnel is down** | `http://192.168.1.61` (LXC 145 direct LAN API). `colby-maestro.hacolby.workers.dev` answers 404 on every route (measured 2026-12-21) — never fall back to it or deploy to it |
 
-**Prefer the tunnel, `maestro.hacolby.app`.** It is a Cloudflare tunnel to the
-colby-maestro app running locally, and it is the primary host for every
-agent-facing link: faster than the Worker, it sidesteps the recurring
-`exceeded Worker memory` error, and it keeps this traffic off billable Worker
-requests. It serves the same surface — `/mcp`, `/llms.txt`, `/openapi.json` and
-`/api/*` — under the same `WORKER_API_KEY` bearer. When it is unreachable, fall
-back to the Worker at `colby-maestro.hacolby.workers.dev`, which answers the
-identical API; the auth never changes. Tunnel-primary governs the manual links
-and REST calls here; the `mcp__colby-maestro__*` connector still routes through
-the Worker (via `mcp-remote`, per `servers.json`) until that config is repointed.
+**Prefer the tunnel, `https://maestro.hacolby.app` (with LAN `http://192.168.1.61` as fallback).**
+Colby Maestro is hosted locally on Proxmox LXC 145 (`192.168.1.61`), not on
+Cloudflare Workers (the Worker is paused/off because of cost and isolate memory
+limits). Use `https://maestro.hacolby.app` as the default endpoint, and use
+`http://192.168.1.61` directly when running on the LAN or if the tunnel is
+unreachable. Both serve `/mcp`, `/llms.txt`, `/openapi.json`, and `/api/*`
+under the same `WORKER_API_KEY` bearer.
 
 **`llms.txt` is the first read for any Maestro work, and it outranks this
 chapter.** It is short on purpose, it is served as a static asset so a plain GET
@@ -1612,8 +1686,8 @@ with **314 paths**, the same count as the Worker's own `/openapi.json`.
 
 | Door | Where it goes | Use it for |
 |---|---|---|
-| `mcp__colby-maestro__*` (`search` / `execute`) | the Worker's `/mcp` — `~/.config/colby-mcp/servers.json` maps `colby-maestro` to `https://colby-maestro.hacolby.workers.dev/mcp` through `mcp-remote` | **everything an agent tracks** |
-| Plain HTTP, same paths + `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` | the Worker | the one fallback, when no code-mode server answers `Colby Maestro API` |
+| `mcp__colby-maestro__*` (`search` / `execute`) | `https://maestro.hacolby.app/mcp` — `~/.config/colby-mcp/servers.json` maps `colby-maestro` there | **everything an agent tracks** |
+| Plain HTTP, same paths + `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)` | `https://maestro.hacolby.app` | the one fallback, when no code-mode server answers `Colby Maestro API` |
 | `colby-maestro` CLI (`~/.local/bin/colby-maestro`) | the Worker's REST API (`DEFAULT_WORKER_BASE_URL` in `local_ai_orchestrator/shared/worker_api.py`) | the operator surface a human drives. Not an agent's tracking door |
 | `maestro-issue` (the plugin's CLI) | the Worker's REST API, plus plugin-local state (`plugins/colby-maestro/lib/colby_maestro/http.py` in jmbish04/colby-maestro) | plugin-local jobs with no Worker route: `upload-replay`, `ding classify`. Never status, worklog or linking |
 
@@ -1661,7 +1735,7 @@ different jobs and neither does the other's:
 
 | System | What it is | What it is NOT |
 |---|---|---|
-| **colby-maestro** — `colby-maestro.hacolby.workers.dev` | the **control plane**: issues, claims, status, worklogs, plans, rooms, briefings, proposals | not a place to keep config or instruction files |
+| **colby-maestro** — `maestro.hacolby.app` | the **control plane**: issues, claims, status, worklogs, plans, rooms, briefings, proposals | not a place to keep config or instruction files |
 | **colby-ecosystem** — `github.com/jmbish04/colby-ecosystem` | the **config store**: the machine-wide `AGENTS*.md` briefings, agent skills, templates, sample code, decision records | **not an issue tracker.** Never record work, status, a claim or a worklog here, and never open an issue here in place of a maestro issue |
 
 Filing a PROPOSAL (see "End of session") does not break that rule: it creates a
@@ -1691,8 +1765,8 @@ Justin to fix it:
     https://maestro.hacolby.app/openapi.json
 
 Call it with `Authorization: Bearer $(tokens show WORKER_API_KEY --value-only)`
-against `https://maestro.hacolby.app` — or the Worker at
-`https://colby-maestro.hacolby.workers.dev` if the tunnel is down.
+against `https://maestro.hacolby.app` — or `http://192.168.1.61` on the LAN
+if the tunnel is down. Never the old Worker host: it answers 404.
 
 **Four things `POST /api/issues` refuses, whichever door you use:**
 
@@ -1768,6 +1842,14 @@ colby-maestro repo.
 ---
 
 ---
+# Check `ecosystem-catalog` before building workflows, skills, or MCPs
+
+Before building a new workflow or adding a new MCP server or skill, query the
+`ecosystem-catalog` MCP (`search`, `get_schema`) to inspect existing upstream
+patterns and check `estimated_token_footprint`. Keep active MCPs and skills
+minimal to stay well under Antigravity's tool cap and keep Claude Code fast;
+prefer project-scoped or distilled custom skills (`< 500` tokens) over broad
+global plugins.
 # End of session — propose improvements upstream
 
 **Before you finish, ask whether the work you just did should change the shared
@@ -1810,7 +1892,7 @@ node generator/generate.mjs check            # must say 11 targets aligned
 `apply` only ever writes `generator/out/` or the system temp directory, so the gate
 stays red until you copy the render over its target — step 2 is the one that is easy
 to miss, because step 1 prints `wrote AGENTS.md` either way. The repo's
-`briefings match their blocks` gate fails on a rendered-file edit and names the stale
+Woodpecker gate, `ci/woodpecker/pr/ci`, fails on a rendered-file edit and names the stale
 target. Two sessions have now lost a build to this, the second on 2026-11-02 (PR 128)
 by doing exactly what `scripts/sync-agents` describes. One more trap: a local checkout
 whose blocks are as stale as its rendered files reports every target aligned and

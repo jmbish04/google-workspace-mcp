@@ -227,8 +227,9 @@ render_block() {
   printf '`scripts/run.sh` is the verbose step runner: source it and put every step through\n'
   printf '`run`, so a script that fails on its first line says so instead of reading as a\n'
   printf 'success. `bash scripts/run.sh --self-check` proves its own checks can fail.\n\n'
-  printf 'Work is tracked in **colby-maestro** (`https://colby-maestro.hacolby.workers.dev/mcp`,\n'
-  printf 'bearer `$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never\n'
+  printf 'Work is tracked in **colby-maestro** (`https://maestro.hacolby.app/mcp`; on the LAN\n'
+  printf 'or with the tunnel down, `http://192.168.1.61/mcp`; bearer\n'
+  printf '`$(tokens show WORKER_API_KEY --value-only)`) — never in this repo and never\n'
   printf 'in colby-ecosystem, which only stores config. Refresh this block with\n'
   printf '`%s/pull-agents`.\n\n' "$DEST_REL"
   printf 'Before a step these briefings do not plainly cover — a credential, a host, a database, a deploy, a backup — search **playbooks** on colby-maestro first, on a half-remembered fragment rather than a title, and say in the worklog what you found; write one when you had to work something out that nobody had written down (`%s/AGENTS.md`, "Write down what you worked out").\n' "$DEST_REL"
@@ -286,7 +287,7 @@ scripts_for_repo() {              # -> one script name per line
       ;;
   esac
   case $'\n'"$(selected_files)"$'\n' in
-    *$'\n'AGENTS-frontend.md$'\n'*) printf 'reui.mjs\nui-guard.mjs\n' ;;
+    *$'\n'AGENTS-frontend.md$'\n'*) printf 'reui.mjs\nui-guard.mjs\nmake-favicon.mjs\n' ;;
   esac
   # ai-guard goes with the AI chapter, because the chapter's rule -- every inference
   # goes through core-guardian -- is the one nothing was checking. Measured 2026-11-02:
@@ -309,7 +310,10 @@ sync_scripts() {                  # sync_scripts <force> <changed> -> MANAGED-ab
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     dest="$SCRIPTS_DIR/$name"
-    if [ -e "$dest" ] && [ "$force" != "1" ] && ! grep -qF "$MANAGED_BANNER" "$dest"; then
+    # make-favicon.mjs was copied by hand for months before it carried the banner. Those
+    # copies are ours, and they have no --check, so they are replaced like a managed one.
+    if [ -e "$dest" ] && [ "$force" != "1" ] && ! grep -qF "$MANAGED_BANNER" "$dest" \
+       && ! { [ "$name" = make-favicon.mjs ] && grep -qF 'an icon that depicts WHAT THIS PROJECT IS' "$dest"; }; then
       note "kept $dest — it is not one of ours. Re-run with --force-scripts to replace it." >&2
       continue
     fi
@@ -338,6 +342,21 @@ sync_scripts() {                  # sync_scripts <force> <changed> -> MANAGED-ab
       note "  agents-sync runs it on every PR; a deploy from a laptop is still ungated. Add:" >&2
       note '    "check:d1": "node scripts/check-d1-not-inherited.mjs",' >&2
       note "  and prefix deploy / deploy:preview / migrate:remote with it." >&2
+    fi
+  fi
+
+  # An app with no icon of its own is said by name in every repo, and on the PR. It does not
+  # fail the sync: the briefings are not the icon's problem. The template's build and
+  # ui_review_gate.py are what refuse.
+  if [ -f "$SCRIPTS_DIR/make-favicon.mjs" ] \
+     && [ -n "$(compgen -G 'astro.config.*'; compgen -G 'next.config.*'; compgen -G 'vite.config.*')" ] \
+     && command -v node >/dev/null 2>&1; then
+    local icon
+    if ! icon="$(node "$SCRIPTS_DIR/make-favicon.mjs" --check 2>&1)"; then
+      note "$icon" >&2
+      if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        printf '::warning title=This app has no icon of its own::%s\n' "$(printf '%s' "$icon" | tr '\n' ' ')" >&2
+      fi
     fi
   fi
 

@@ -131,18 +131,17 @@ Ask this **at the same time**, so he answers both in one pass. If yes, do it
 **after** the issues exist in Maestro, and **run it on the farm, not this Mac** —
 the point is that his laptop stays responsive.
 
-**Target: `claude-farm-1` or `claude-farm-2`.** Both boxes advertise a unified
-`assign` CLI in their SSH welcome banner, and it is the dispatch door:
+**Target: `claude-farm-1` or `claude-farm-2`, through `assign`.** A hook refuses any
+other way of starting an agent there:
 
 ```bash
-ssh claude-farm-1 'assign status'     # every backend's health, before you plan a fan-out
+assign status --host claude-farm-1    # every backend's health, before you plan a fan-out
 
 ssh claude-farm-1 'git -C /home/colby/src/<repo> worktree add -b mcp-codemode-<repo> \
     /home/colby/src/<repo>-codemode origin/main'
 
-ssh claude-farm-1 'cd /home/colby/src/<repo>-codemode && assign claude \
-  -p "<the plan, the Maestro epic id, and the child issue ids>"' \
-  > /tmp/mcp-codemode-<repo>.log 2>&1 &
+assign claude --host claude-farm-1 --cwd /home/colby/src/<repo>-codemode --issue <id> --bg \
+  -p "<the plan, the Maestro epic id, and the child issue ids>"
 ```
 
 Backends are `claude`, `gemini` (routes to `agy`), `agy`, `codex` and `ollama`.
