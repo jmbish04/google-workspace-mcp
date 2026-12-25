@@ -94,6 +94,31 @@ and, for anything that calls a model, **`~/AGENTS-ai.md`**.
      worktree needs its own `node_modules` (core-guardian's is ~933MB), so do not
      pay that for a session that never installs deps.
 
+   **Remove your worktree once its work is merged.** A worktree is scaffolding
+   for one change, not a home. Each one carries a full checkout and often its own
+   `node_modules`, and nothing removes them for you. Counted 2026-12-24: 527
+   worktrees under `/Volumes/Projects/*/.claude/worktrees/` and one level below.
+   When your PR is merged, before you end the session:
+
+   1. Check it merged: `gh pr view <n> --json state` says `MERGED`. Open, closed
+      unmerged, or no PR at all means keep the worktree.
+   2. Check nothing is left behind: `git status --short` is empty and
+      `git log @{u}..` prints nothing. Anything there is work only this tree
+      holds, so stop and say so instead of removing it.
+   3. Remove it: `ExitWorktree` with remove, or from the main checkout
+      `git worktree remove <path>`, then delete the branch. A squash merge makes
+      `git branch -d` refuse; `-D` is right only after step 1 said `MERGED`.
+
+   Never `--force` a removal, and never remove a worktree another session
+   created or is still in: it holds their uncommitted work, which is the exact
+   loss this rule exists to prevent.
+
+   A daily sweep backs this up on this Mac: `launchd/com.colby.worktree-sweep.plist`
+   runs `scripts/sweep-worktrees` in colby-ecosystem at 04:30. It removes only a
+   worktree whose PR merged at least 24 hours ago, with nothing changed, untracked,
+   unpushed or ignored-but-precious in it. It is the net, not the rule: remove your
+   own worktree when your PR merges. Its log is `~/.cache/worktree-sweep.log`.
+
    **Why this is a hard rule, not a preference.** Several sessions routinely share
    one checkout. `git reset --hard`, `git checkout`, and `git pull` in a shared
    tree **silently discard another session's uncommitted work** — no warning, no
